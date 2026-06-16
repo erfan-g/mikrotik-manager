@@ -30,116 +30,172 @@ class MikroTikClient:
             pool.disconnect()
 
     @staticmethod
-    def _gb_to_bytes(gb: int) -> int:
+    def _gb_to_bytes(gb: float) -> int:
         """Convert gigabytes to bytes."""
-        return int(gb) * (1024 ** 3)
+        return int(float(gb) * (1024 ** 3))
+
+    @staticmethod
+    def _resolve_id(entry: dict[str, str]) -> str | None:
+        """Return MikroTik identifier from entry."""
+        return entry.get('.id') or entry.get('id')
+
+    def _get_user_resource(self, api):
+        return api.get_resource('/ip/hotspot/user')
+
+    def _get_scheduler_resource(self, api):
+        return api.get_resource('/system/scheduler')
+
+    def _get_user_entry(self, api, username: str):
+        user_resource = self._get_user_resource(api)
+        users = user_resource.get(name=username)
+        if not users:
+            raise ValueError(f"User {username} not found")
+
+        entry = users[0]
+        user_id = self._resolve_id(entry)
+        if not user_id:
+            raise ValueError("RouterOS response missing user identifier")
+
+        return user_resource, entry, user_id
+
+    @staticmethod
+    def _schedule_name(username: str) -> str:
+        return f"disable-{username}"
+
+    def check_health(self) -> dict[str, str | None]:
+        """Check router connectivity and basic health information."""
+        with self._connect() as api:
+            identity_resource = api.get_resource('/system/identity')
+            resource_resource = api.get_resource('/system/resource')
+
+            identity = identity_resource.get()
+            resource = resource_resource.get()
+
+            return {
+                "status": "healthy",
+                "identity": identity[0].get("name") if identity else None,
+                "uptime": resource[0].get("uptime") if resource else None,
+            }
 
     def get_user_limit(self, username: str) -> int:
         """Return the user's current total data limit in bytes, or 0 if none."""
         with self._connect() as api:
-            users = api.get_resource('/ip/hotspot/user')
-            user = users.get(name=username)
-            if not user:
-                raise Exception(f"User '{username}' not found")
-            limit = user[0].get("limit-bytes-total")
+            _, user, _ = self._get_user_entry(api, username)
+            limit = user.get("limit-bytes-total")
             return int(limit) if limit else 0
 
-    def set_user_limit(self, username: str, data_limit_gb: int) -> None:
-        """Set user's total data limit in bytes."""
+    def user_exists(self, username: str) -> bool:
         with self._connect() as api:
-            users = api.get_resource('/ip/hotspot/user')
-            user = users.get(name=username)
-            if not user:
-                raise Exception(f"User '{username}' not found")
-            users.set(id=user[0]["id"], **{"limit-bytes-total": self._gb_to_bytes(data_limit_gb)})
+            user_resource = self._get_user_resource(api)
+            return user_resource.get(name=username)
+    
+    def create_hotspot_user(self, username: str, password: str) -> int:
+        """
+        Create a new Hotspot user on the MikroTik router.
+        """
+        with self._connect() as api:
+            user_resource = self._get_user_resource(api)
 
-    def add_quota(self, username: str, add_bytes: int) -> int:
-        """Add data quota (in bytes) to the user's existing limit."""
-        current = self.get_user_limit(username)
-        new_total = current + add_bytes
-        self.set_user_limit(username, new_total)
-        return new_total
+            # Prepare parameters
+            params = {
+                "name": username,
+                "password": password,
+                "profile": "default",
+                "disabled": "yes",
+            }
+            
+            # Create the user
+            created = user_resource.add(**params)
+
+            # The 'add' method usually returns a list of created resources
+            # or a dict with the new user's data. We extract the identifier.
+            if created and isinstance(created, list) and len(created) > 0:
+                new_user = created[0]
+            elif isinstance(created, dict):
+                new_user = created
+            else:
+                # Fallback: fetch the user we just created
+                users = user_resource.get(name=username)
+                if not users:
+                    raise RuntimeError(f"User {username} created but cannot retrieve it")
+                new_user = users[0]
+
+            user_id = self._resolve_id(new_user)
+            return user_id
+        
+    def set_user_limit(self, username: str, data_limit_gb: float) -> None:
+        """Set user's total data limit in bytes."""
+        self.update_user_quota(username=username, data_limit_gb=data_limit_gb, accumulate=False)
+
+    def update_user_quota(self, username: str, data_limit_gb: float, *, accumulate: bool) -> int:
+        """Update user's quota. When accumulate=True the amount is added to the existing quota."""
+        with self._connect() as api:
+            user_resource, user, user_id = self._get_user_entry(api, username)
+            new_limit = self._gb_to_bytes(data_limit_gb)
+            if accumulate:
+                current_limit = int(user.get("limit-bytes-total") or 0)
+                new_limit += current_limit
+
+            user_resource.set(id=user_id, **{"limit-bytes-total": str(new_limit)})
+            return new_limit
+
+    def clear_user_quota(self, username: str) -> None:
+        """Remove data quota limit for the user."""
+        with self._connect() as api:
+            user_resource, _, user_id = self._get_user_entry(api, username)
+            user_resource.set(id=user_id, **{"limit-bytes-total": ""})
+
+    def update_hotspot_password(self, username: str, password: str) -> None:
+        """Update password for an existing hotspot user."""
+        with self._connect() as api:
+            user_resource, _, user_id = self._get_user_entry(api, username)
+            user_resource.set(id=user_id, password=password)
 
     def reset_usage(self, username: str) -> None:
         """Reset the usage counters (bytes-in, bytes-out) for the user."""
         with self._connect() as api:
-            users = api.get_resource('/ip/hotspot/user')
-            user = users.get(name=username)
-            if not user:
-                raise Exception(f"User '{username}' not found")
-            users.call("reset-counter", {"numbers": user[0]["id"]})
+            user_resource, _, user_id = self._get_user_entry(api, username)
+            user_resource.call("reset-counter", {"numbers": user_id})
 
     def disable_user(self, username: str):
         """Disable a Hotspot user."""
         with self._connect() as api:
-            user_resource = api.get_resource('/ip/hotspot/user')
-            # Find the user by name
-            users = user_resource.get(name=username)
-            if not users:
-                raise ValueError(f"User {username} not found")
-            user_id = users[0]['.id']
+            user_resource, _, user_id = self._get_user_entry(api, username)
             user_resource.set(id=user_id, disabled="yes")
 
+    def remove_hotspot_user(self, name: str) -> None:
+        """Remove a hotspot user entirely."""
+        with self._connect() as api:
+            user_resource, _, user_id = self._get_user_entry(api, name)
+            user_resource.remove(id=user_id)
 
-    def create_disable_schedule(self, username: str, run_at: datetime):
-        """
-        Create a MikroTik schedule that disables a user at given datetime.
-        """
-        schedule_name = f"disable-{username}"
-
-        run_time_str = run_at.strftime("%H:%M:%S")
-        run_date_str = run_at.strftime("%Y-%m-%d")
-
-        script = f"/ip hotspot user set {username} disabled=yes"
+    def schedule_user_disable(self, username: str, run_at: datetime | None) -> None:
+        """Create or remove a MikroTik schedule that disables a user at the given datetime."""
+        schedule_name = self._schedule_name(username)
 
         with self._connect() as api:
-            sched = api.get_resource('/system/scheduler')
+            scheduler = self._get_scheduler_resource(api)
 
-            # Remove old schedule if exists
-            old = sched.get(name=schedule_name)
-            if old:
-                sched.remove(id=old[0]['.id'])
+            existing = scheduler.get(name=schedule_name)
+            if existing:
+                sched_id = self._resolve_id(existing[0])
+                if sched_id:
+                    scheduler.remove(id=sched_id)
 
-            # Add new schedule
-            sched.add(
-                name=schedule_name,
-                start_time=run_time_str,
-                start_date=run_date_str,
-                on_event=script,
-                interval="0"  # run once
+            if run_at is None:
+                return
+                        
+            scheduler_script = (
+                f"/ip hotspot user reset-counters [find name={username}]"
+                f"/ip hotspot user set [find name={username}] uptime-limit=00:00:01; "
+                f"/ip hotspot active remove [find user={username}]; "
+                f"/system scheduler remove [find name=limit_{username}]; "
             )
-
-    def set_user_with_expiry(self, username: str, add_gb: int, valid_days: int):
-        """
-        Add GB to user limit and set expiration date with auto-disable schedule.
-        """
-
-        expiration_time = datetime.now() + timedelta(days=valid_days)
-
-        with self._connect() as api:
-            user_resource = api.get_resource('/ip/hotspot/user')
-
-            # Find user
-            users = user_resource.get(name=username)
-            if not users:
-                raise ValueError(f"User {username} not found")
-
-            user = users[0]
-            user_id = user[".id"]
-
-            # Update traffic limit
-            old_limit = int(user.get("limit-bytes-total", 0))
-            new_limit = old_limit + self._gb_to_bytes(add_gb)
-
-            user_resource.set(id=user_id, **{
-                "limit-bytes-total": new_limit
-            })
-
-        # Create scheduler to disable user at expiry
-        self.create_disable_schedule(username, expiration_time)
-
-        return {
-            "user": username,
-            "new_limit_bytes": new_limit,
-            "expires_at": expiration_time
-        }
+            scheduler.add(
+                name=schedule_name,
+                start_time=run_at.strftime("%H:%M:%S"),
+                start_date=run_at.strftime("%b/%d/%Y").lower(),
+                on_event=scheduler_script,
+                interval="00:00:00",
+            )
+            
