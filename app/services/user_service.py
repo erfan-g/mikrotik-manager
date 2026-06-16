@@ -1,7 +1,7 @@
 from sqlalchemy.orm import Session
 from fastapi import HTTPException
 
-from app.models.models import User as UserModel, Router as RouterModel, UserRouterAssignment as AssignmentModel
+from app.models.models import User as UserModel, Router as RouterModel, UserRouterAccess as AccessModel
 from app.services.mikrotik_client import MikroTikClient
 
 
@@ -27,18 +27,7 @@ def create_user(db: Session, username: str, password: str | None) -> UserModel:
     db.commit()
     db.refresh(user)
 
-    # Create or update hotspot user on all routers with provided password (if any)
-    routers: list[RouterModel] = db.query(RouterModel).all()
-    for router in routers:
-        client = MikroTikClient(host=router.host, username=router.username, password=router.password, port=router.port)
-        try:
-            client.ensure_hotspot_user(name=user.username, password=password)
-        except Exception:
-            # Best-effort; caller can reconcile per-router later
-            pass
-
     return user
-
 
 def list_users(db: Session) -> list[UserModel]:
     """List all users."""
@@ -62,21 +51,21 @@ def update_password(db: Session, user_id: int, new_password: str) -> UserModel:
     db.refresh(user)
 
     # Update on all routers where the user has an assignment
-    assignments = (
-        db.query(AssignmentModel)
-        .filter(AssignmentModel.user_id == user.id)
+    accesses = (
+        db.query(AccessModel)
+        .filter(AccessModel.user_id == user.id)
         .all()
     )
-    if assignments:
+    if accesses:
         # Fetch distinct routers
-        router_ids = {a.router_id for a in assignments}
+        router_ids = {a.router_id for a in accesses}
         routers: list[RouterModel] = (
             db.query(RouterModel).filter(RouterModel.id.in_(router_ids)).all()
         )
         for router in routers:
             client = MikroTikClient(host=router.host, username=router.username, password=router.password, port=router.port)
             try:
-                client.ensure_hotspot_user(name=user.username, password=new_password)
+                client.update_hotspot_password(username=user.username, password=new_password)
             except Exception:
                 # Ignore per-router failure; surface via observability in real deployments
                 pass

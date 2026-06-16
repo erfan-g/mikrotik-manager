@@ -18,7 +18,7 @@ class Router(Base):
     password: Mapped[str] = mapped_column(String(255))
     created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
 
-    assignments: Mapped[list["UserRouterAssignment"]] = relationship(
+    accesses: Mapped[list["UserRouterAccess"]] = relationship(
         back_populates="router", cascade="all, delete-orphan"
     )
 
@@ -31,13 +31,13 @@ class User(Base):
     password: Mapped[str] = mapped_column(String(255), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
 
-    assignments: Mapped[list["UserRouterAssignment"]] = relationship(
+    accesses: Mapped[list["UserRouterAccess"]] = relationship(
         back_populates="user", cascade="all, delete-orphan"
     )
 
 
-class UserRouterAssignment(Base):
-    __tablename__ = "user_router_assignments"
+class UserRouterAccess(Base):
+    __tablename__ = "user_router_access"
     __table_args__ = (
         UniqueConstraint("user_id", "router_id", name="uq_user_router"),
     )
@@ -48,6 +48,7 @@ class UserRouterAssignment(Base):
 
     data_limit_gb: Mapped[int] = mapped_column(Integer, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
+    valid_until: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
 
-    user: Mapped[User] = relationship(back_populates="assignments")
-    router: Mapped[Router] = relationship(back_populates="assignments")
+    user: Mapped[User] = relationship(back_populates="accesses")
+    router: Mapped[Router] = relationship(back_populates="accesses")

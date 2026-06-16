@@ -37,17 +37,29 @@ class UserRead(BaseModel):
         from_attributes = True
 
 
-class AssignmentCreate(BaseModel):
+class AccessCreate(BaseModel):
     user_id: int
     router_id: int
-    data_limit_gb: Optional[int] = Field(default=None, ge=1)
+    data_limit_gb: Optional[float] = Field(default=None, ge=1)
+    valid_days: Optional[int] = Field(default=None, ge=1)
 
-class AssignmentRead(BaseModel):
+class AccessExtend(BaseModel):
+    user_id: int
+    router_id: int
+    data_limit_gb: Optional[float] = Field(default=None, ge=1)
+    valid_days: Optional[int] = Field(default=None, ge=1)
+
+class AccessUpdate(BaseModel):
+    data_limit_gb: Optional[float] = Field(default=None, ge=1)
+    valid_days: Optional[int] = Field(default=None, ge=1)
+
+class AccessRead(BaseModel):
     id: int
     user_id: int
     router_id: int
-    data_limit_gb: Optional[int]
+    data_limit_gb: Optional[float]
     created_at: datetime
+    valid_until: Optional[datetime]
 
     class Config:
         from_attributes = True
