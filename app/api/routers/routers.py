@@ -32,3 +32,9 @@ def delete_router(router_id: int, db: Session = Depends(get_db)):
     """Delete a router configuration."""
     router_service.delete_router(db=db, router_id=router_id)
     return None
+
+
+@router.get("/{router_id}/health")
+def router_health(router_id: int, db: Session = Depends(get_db)):
+    """Check health of a configured router."""
+    return router_service.get_router_health(db=db, router_id=router_id)
