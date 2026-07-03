@@ -18,6 +18,10 @@ class Settings(BaseModel):
     mikrotik_default_username: str = Field(default_factory=lambda: os.getenv("MIKROTIK_USERNAME", "admin"))
     mikrotik_default_password: str = Field(default_factory=lambda: os.getenv("MIKROTIK_PASSWORD", ""))
     mikrotik_default_port: int = Field(default_factory=lambda: int(os.getenv("MIKROTIK_API_PORT", "8728")))
+    # User Manager (ROS7) defaults
+    um_shared_secret_default: str | None = Field(
+        default_factory=lambda: os.getenv("UM_SHARED_SECRET_DEFAULT") or None
+    )
 
 
 settings = Settings()

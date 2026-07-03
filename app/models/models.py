@@ -50,5 +50,11 @@ class UserRouterAccess(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
     valid_until: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
 
+    # Cached User Manager object names for faster lookups / cleanup.
+    # Naming convention: pf_<username> / lim_<username>. Nullable for
+    # backward compatibility with pre-migration rows.
+    profile_name: Mapped[Optional[str]] = mapped_column(String(120), nullable=True)
+    limitation_name: Mapped[Optional[str]] = mapped_column(String(120), nullable=True)
+
     user: Mapped[User] = relationship(back_populates="accesses")
     router: Mapped[Router] = relationship(back_populates="accesses")

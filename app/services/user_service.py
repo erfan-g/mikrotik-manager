@@ -65,7 +65,7 @@ def update_password(db: Session, user_id: int, new_password: str) -> UserModel:
         for router in routers:
             client = MikroTikClient(host=router.host, username=router.username, password=router.password, port=router.port)
             try:
-                client.update_hotspot_password(username=user.username, password=new_password)
+                client.update_user_password(username=user.username, password=new_password)
             except Exception:
                 # Ignore per-router failure; surface via observability in real deployments
                 pass
