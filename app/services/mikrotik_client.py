@@ -1,29 +1,71 @@
+"""MikroTik RouterOS v7 User Manager client.
+
+The client follows the *service catalog* model described in the project
+specification:
+
+* Profiles and limitations are defined **once** per internet package and are
+  reused for every user (no more ``pf_<username>`` / ``lim_<username>`` objects
+  created per purchase).
+* Charging a user simply assigns the package profile to the User Manager user.
+
+All calls are wrapped with a small retry helper because RouterOS API
+connections regularly fail transiently.
+"""
+
+from __future__ import annotations
+
+import logging
+import time
 from contextlib import contextmanager
-from datetime import datetime
+from typing import Any, Callable, Iterable, TypeVar
 
 from routeros_api import RouterOsApiPool
 from routeros_api import sentence as _ros_sentence
+
+logger = logging.getLogger(__name__)
 
 # RouterOS 7's User Manager returns a `!empty` reply word for empty query
 # results (e.g. /user-manager/session with no matches). The `routeros-api`
 # library (0.18.x) only knows !re/!trap/!fatal/!done and raises a parsing
 # error on !empty. We extend its regex once at import time so empty results
-# are returned as an empty list instead of crashing. This is safe: !empty
-# carries no attributes.
+# are returned as an empty list instead of crashing.
 if not _ros_sentence.response_re.match(b"!empty"):
     import re
 
     _ros_sentence.response_re = re.compile(rb"^!(re|trap|fatal|done|empty)$")
 
 
-class UserManagerClient:
-    """Client for managing users via MikroTik RouterOS v7 User Manager (AAA).
+T = TypeVar("T")
 
-    Per-user object naming convention (keeps objects isolated per access):
-        profile:        pf_<username>
-        limitation:     lim_<username>
-        scheduler:      disable-<username>
-    """
+
+class MikrotikError(RuntimeError):
+    """Raised when an operation against a MikroTik device fails."""
+
+
+def retry(
+    func: Callable[[], T],
+    *,
+    attempts: int = 3,
+    base_delay: float = 0.5,
+    action: str = "mikrotik-call",
+) -> T:
+    """Run ``func`` with exponential backoff. Re-raises as :class:`MikrotikError`."""
+    last_exc: Exception | None = None
+    for attempt in range(1, attempts + 1):
+        try:
+            return func()
+        except Exception as exc:  # noqa: BLE001 - routeros-api raises broad errors
+            last_exc = exc
+            logger.warning(
+                "%s failed (attempt %s/%s): %s", action, attempt, attempts, exc
+            )
+            if attempt < attempts:
+                time.sleep(base_delay * (2 ** (attempt - 1)))
+    raise MikrotikError(f"{action} failed after {attempts} attempts: {last_exc}")
+
+
+class UserManagerClient:
+    """Client for MikroTik RouterOS v7 User Manager (AAA)."""
 
     def __init__(
         self,
@@ -32,7 +74,7 @@ class UserManagerClient:
         password: str,
         port: int = 8728,
         use_ssl: bool = False,
-    ):
+    ) -> None:
         self.host = host
         self.username = username
         self.password = password
@@ -44,7 +86,6 @@ class UserManagerClient:
     # ------------------------------------------------------------------ #
     @contextmanager
     def _connect(self):
-        """Context manager for API connection."""
         pool = RouterOsApiPool(
             host=self.host,
             username=self.username,
@@ -54,427 +95,433 @@ class UserManagerClient:
             plaintext_login=True,
         )
         try:
-            api = pool.get_api()
-            yield api
+            yield pool.get_api()
         finally:
-            pool.disconnect()
+            try:
+                pool.disconnect()
+            except Exception:  # noqa: BLE001
+                pass
+
+    def _run(self, action: str, fn: Callable[[Any], T]) -> T:
+        """Open a connection and run ``fn(api)`` with retries."""
+
+        def _call() -> T:
+            with self._connect() as api:
+                return fn(api)
+
+        return retry(_call, action=action)
 
     # ------------------------------------------------------------------ #
     # Helpers
     # ------------------------------------------------------------------ #
     @staticmethod
-    def _gb_to_bytes(gb: float) -> int:
-        """Convert gigabytes to bytes."""
+    def gb_to_bytes(gb: float) -> int:
         return int(float(gb) * (1024**3))
 
     @staticmethod
     def _resolve_id(entry: dict[str, str]) -> str | None:
-        """Return MikroTik identifier from entry."""
         return entry.get(".id") or entry.get("id")
 
     @staticmethod
-    def _profile_name(username: str) -> str:
-        return f"pf_{username}"
+    def _as_bool(value: Any) -> bool:
+        return value in ("true", "yes", "1", True)
 
     @staticmethod
-    def _limitation_name(username: str) -> str:
-        return f"lim_{username}"
+    def _first(entries: Iterable[dict[str, str]]) -> dict[str, str] | None:
+        for entry in entries:
+            return entry
+        return None
 
-    @staticmethod
-    def _schedule_name(username: str) -> str:
-        return f"disable-{username}"
-
-    # ------------------------------------------------------------------ #
-    # User Manager resource accessors
-    # ------------------------------------------------------------------ #
-    def _get_um_user(self, api):
+    # Resources ---------------------------------------------------------- #
+    def _users(self, api):
         return api.get_resource("/user-manager/user")
 
-    def _get_um_profile(self, api):
+    def _profiles(self, api):
         return api.get_resource("/user-manager/profile")
 
-    def _get_um_limitation(self, api):
+    def _limitations(self, api):
         return api.get_resource("/user-manager/limitation")
 
-    def _get_um_profile_limitation(self, api):
+    def _profile_limitations(self, api):
         return api.get_resource("/user-manager/profile-limitation")
 
-    def _get_um_user_profile(self, api):
+    def _user_profiles(self, api):
         return api.get_resource("/user-manager/user-profile")
 
-    def _get_um_session(self, api):
+    def _sessions(self, api):
         return api.get_resource("/user-manager/session")
 
-    def _get_scheduler_resource(self, api):
-        return api.get_resource("/system/scheduler")
-
-    def _get_um_user_entry(self, api, username: str):
-        """Return (user_resource, entry, user_id) for an existing UM user."""
-        user_resource = self._get_um_user(api)
-        # User Manager matches the username via the 'name' field.
-        users = user_resource.get(name=username)
-        if not users:
-            raise ValueError(f"User Manager user {username} not found")
-
-        entry = users[0]
+    def _user_entry(self, api, username: str) -> tuple[Any, dict[str, str], str]:
+        resource = self._users(api)
+        found = resource.get(name=username)
+        if not found:
+            raise MikrotikError(f"User Manager user '{username}' not found")
+        entry = found[0]
         user_id = self._resolve_id(entry)
         if not user_id:
-            raise ValueError("RouterOS response missing user identifier")
-
-        return user_resource, entry, user_id
+            raise MikrotikError("RouterOS response is missing the user identifier")
+        return resource, entry, user_id
 
     # ------------------------------------------------------------------ #
     # Health
     # ------------------------------------------------------------------ #
-    def check_health(self) -> dict[str, str | None]:
-        """Check router connectivity and basic health information.
-
-        Also reports whether the user-manager package is available.
-        """
-        with self._connect() as api:
-            identity_resource = api.get_resource("/system/identity")
-            resource_resource = api.get_resource("/system/resource")
-
-            identity = identity_resource.get()
-            resource = resource_resource.get()
+    def check_health(self) -> dict[str, Any]:
+        def _fn(api) -> dict[str, Any]:
+            identity = api.get_resource("/system/identity").get()
+            resource = api.get_resource("/system/resource").get()
 
             user_manager_available = True
             try:
-                self._get_um_user(api).get()
-            except Exception:
+                self._users(api).get()
+            except Exception:  # noqa: BLE001
                 user_manager_available = False
 
             return {
                 "status": "healthy",
                 "identity": identity[0].get("name") if identity else None,
                 "uptime": resource[0].get("uptime") if resource else None,
+                "version": resource[0].get("version") if resource else None,
                 "user_manager": "available"
                 if user_manager_available
                 else "unavailable",
             }
 
-    # ------------------------------------------------------------------ #
-    # User existence / data limit queries
-    # ------------------------------------------------------------------ #
-    def user_exists(self, username: str) -> bool:
-        with self._connect() as api:
-            user_resource = self._get_um_user(api)
-            return bool(user_resource.get(name=username))
+        return self._run("check-health", _fn)
 
-    def get_user_data_limit(self, username: str) -> int:
-        """Return the user's current total data limit (transfer cap) in bytes, or 0 if none."""
-        with self._connect() as api:
-            limitation_name = self._limitation_name(username)
-            limitation_resource = self._get_um_limitation(api)
-            limitations = limitation_resource.get(name=limitation_name)
-            if not limitations:
-                return 0
-            transfer = limitations[0].get("transfer-limit")
-            return int(transfer) if transfer else 0
+    # ------------------------------------------------------------------ #
+    # Package catalog (profile + limitation)
+    # ------------------------------------------------------------------ #
+    def ensure_package(
+        self,
+        *,
+        profile_name: str,
+        limitation_name: str | None = None,
+        data_limit_bytes: int | None = None,
+        validity_days: int | None = None,
+        rate_limit: str | None = None,
+    ) -> dict[str, Any]:
+        """Create or update the profile/limitation pair backing a package.
+
+        This is an administrative operation and is called when a package is
+        defined or edited, never per user purchase.
+        """
+
+        def _fn(api) -> dict[str, Any]:
+            profile_id = self._ensure_profile(api, profile_name, validity_days)
+
+            limitation_id = None
+            if limitation_name and (data_limit_bytes or rate_limit):
+                limitation_id = self._ensure_limitation(
+                    api,
+                    limitation_name,
+                    data_limit_bytes=data_limit_bytes,
+                    rate_limit=rate_limit,
+                )
+                self._link_profile_limitation(api, profile_name, limitation_name)
+
+            return {
+                "profile_name": profile_name,
+                "profile_id": profile_id,
+                "limitation_name": limitation_name if limitation_id else None,
+                "limitation_id": limitation_id,
+            }
+
+        return self._run(f"ensure-package:{profile_name}", _fn)
+
+    def _ensure_profile(
+        self, api, profile_name: str, validity_days: int | None
+    ) -> str | None:
+        resource = self._profiles(api)
+        validity = f"{int(validity_days)}d" if validity_days else "unlimited"
+
+        existing = resource.get(name=profile_name)
+        if existing:
+            profile_id = self._resolve_id(existing[0])
+            resource.set(id=profile_id, validity=validity)
+            return profile_id
+
+        resource.add(name=profile_name, validity=validity)
+        created = resource.get(name=profile_name)
+        return self._resolve_id(created[0]) if created else None
+
+    def _ensure_limitation(
+        self,
+        api,
+        limitation_name: str,
+        *,
+        data_limit_bytes: int | None,
+        rate_limit: str | None,
+    ) -> str | None:
+        resource = self._limitations(api)
+        params: dict[str, str] = {}
+        if data_limit_bytes:
+            params["transfer-limit"] = str(int(data_limit_bytes))
+        if rate_limit:
+            params["rate-limit"] = rate_limit
+
+        existing = resource.get(name=limitation_name)
+        if existing:
+            limitation_id = self._resolve_id(existing[0])
+            if params:
+                resource.set(id=limitation_id, **params)
+            return limitation_id
+
+        resource.add(name=limitation_name, **params)
+        created = resource.get(name=limitation_name)
+        return self._resolve_id(created[0]) if created else None
+
+    def _link_profile_limitation(
+        self, api, profile_name: str, limitation_name: str
+    ) -> None:
+        resource = self._profile_limitations(api)
+        existing = resource.get(profile=profile_name, limitation=limitation_name)
+        if existing:
+            return
+        resource.add(profile=profile_name, limitation=limitation_name)
+
+    def list_profiles(self) -> list[dict[str, Any]]:
+        return self._run("list-profiles", lambda api: list(self._profiles(api).get()))
+
+    def list_limitations(self) -> list[dict[str, Any]]:
+        return self._run(
+            "list-limitations", lambda api: list(self._limitations(api).get())
+        )
+
+    def remove_package(self, profile_name: str, limitation_name: str | None) -> None:
+        """Remove a package's profile/limitation objects from the device."""
+
+        def _fn(api) -> None:
+            pl_resource = self._profile_limitations(api)
+            for link in pl_resource.get(profile=profile_name):
+                link_id = self._resolve_id(link)
+                if link_id:
+                    pl_resource.remove(id=link_id)
+
+            up_resource = self._user_profiles(api)
+            for assignment in up_resource.get(profile=profile_name):
+                assignment_id = self._resolve_id(assignment)
+                if assignment_id:
+                    up_resource.remove(id=assignment_id)
+
+            if limitation_name:
+                limitation_resource = self._limitations(api)
+                for limitation in limitation_resource.get(name=limitation_name):
+                    limitation_id = self._resolve_id(limitation)
+                    if limitation_id:
+                        limitation_resource.remove(id=limitation_id)
+
+            profile_resource = self._profiles(api)
+            for profile in profile_resource.get(name=profile_name):
+                profile_id = self._resolve_id(profile)
+                if profile_id:
+                    profile_resource.remove(id=profile_id)
+
+        self._run(f"remove-package:{profile_name}", _fn)
 
     # ------------------------------------------------------------------ #
     # User lifecycle
     # ------------------------------------------------------------------ #
-    def create_user(
+    def user_exists(self, username: str) -> bool:
+        return self._run(
+            f"user-exists:{username}",
+            lambda api: bool(self._users(api).get(name=username)),
+        )
+
+    def ensure_user(
         self,
         username: str,
-        password: str,
+        password: str = "",
         shared_users: int | None = None,
-    ) -> str:
-        """Create a new User Manager user.
+    ) -> str | None:
+        """Create the User Manager user when missing. Returns its identifier."""
 
-        Returns the new user's identifier. If a user already exists, returns the
-        existing id rather than failing, so callers can treat create-or-get
-        idempotently. `shared_users` sets the maximum number of simultaneous
-        sessions for the user (default RouterOS value applies when None).
-        """
-        with self._connect() as api:
-            user_resource = self._get_um_user(api)
-
-            existing = user_resource.get(name=username)
+        def _fn(api) -> str | None:
+            resource = self._users(api)
+            existing = resource.get(name=username)
             if existing:
                 return self._resolve_id(existing[0])
 
-            params = {
-                "name": username,
-                "password": password,
-            }
+            params: dict[str, str] = {"name": username, "password": password or ""}
             if shared_users is not None:
                 params["shared-users"] = str(int(shared_users))
+            resource.add(**params)
 
-            created = user_resource.add(**params)
+            created = resource.get(name=username)
+            if not created:
+                raise MikrotikError(f"User {username} was created but cannot be read")
+            return self._resolve_id(created[0])
 
-            if created and isinstance(created, list) and len(created) > 0:
-                new_user = created[0]
-            elif isinstance(created, dict):
-                new_user = created
-            else:
-                users = user_resource.get(name=username)
-                if not users:
-                    raise RuntimeError(
-                        f"User {username} created but cannot retrieve it"
-                    )
-                new_user = users[0]
-
-            return self._resolve_id(new_user)
+        return self._run(f"ensure-user:{username}", _fn)
 
     def update_user_password(self, username: str, password: str) -> None:
-        """Update password for an existing User Manager user."""
-        with self._connect() as api:
-            user_resource, _, user_id = self._get_um_user_entry(api, username)
-            user_resource.set(id=user_id, password=password)
+        def _fn(api) -> None:
+            resource, _, user_id = self._user_entry(api, username)
+            resource.set(id=user_id, password=password)
+
+        self._run(f"update-password:{username}", _fn)
 
     def set_shared_users(self, username: str, shared_users: int | None) -> None:
-        """Set the maximum number of simultaneous sessions for a user.
-
-        Pass None to restore the RouterOS default (1).
-        """
-        with self._connect() as api:
-            user_resource, _, user_id = self._get_um_user_entry(api, username)
+        def _fn(api) -> None:
+            resource, _, user_id = self._user_entry(api, username)
             value = str(int(shared_users)) if shared_users is not None else "1"
-            user_resource.set(id=user_id, **{"shared-users": value})
+            resource.set(id=user_id, **{"shared-users": value})
+
+        self._run(f"set-shared-users:{username}", _fn)
 
     def enable_user(self, username: str) -> None:
-        """Enable a User Manager user."""
-        with self._connect() as api:
-            user_resource, _, user_id = self._get_um_user_entry(api, username)
-            user_resource.set(id=user_id, disabled="no")
+        def _fn(api) -> None:
+            resource, _, user_id = self._user_entry(api, username)
+            resource.set(id=user_id, disabled="no")
+
+        self._run(f"enable-user:{username}", _fn)
 
     def disable_user(self, username: str) -> None:
-        """Disable a User Manager user and terminate any active sessions."""
-        with self._connect() as api:
-            user_resource, _, user_id = self._get_um_user_entry(api, username)
-            user_resource.set(id=user_id, disabled="yes")
-            # Drop any active session so the change takes effect immediately.
+        def _fn(api) -> None:
+            resource, _, user_id = self._user_entry(api, username)
+            resource.set(id=user_id, disabled="yes")
             self._terminate_sessions(api, username)
 
+        self._run(f"disable-user:{username}", _fn)
+
     def reset_usage(self, username: str) -> None:
-        """Reset the User Manager user's accounting counters and re-enable it."""
-        with self._connect() as api:
-            user_resource, _, user_id = self._get_um_user_entry(api, username)
-            # reset-counters is an action command on the user resource.
+        def _fn(api) -> None:
+            resource, _, user_id = self._user_entry(api, username)
             try:
-                user_resource.call("reset-counters", {"numbers": user_id})
-            except Exception:
-                # Some ROS versions expose it as a separate command path; ignore failures.
-                pass
-            user_resource.set(id=user_id, disabled="no")
+                resource.call("reset-counters", {"numbers": user_id})
+            except Exception:  # noqa: BLE001 - not available on every ROS build
+                logger.warning("reset-counters unsupported for %s", username)
+            resource.set(id=user_id, disabled="no")
 
-    def remove_user(self, name: str) -> None:
-        """Remove a User Manager user entirely, along with their profile,
-        limitation, links and expiry scheduler."""
-        with self._connect() as api:
-            self._teardown_profile_and_limitation(api, name)
+        self._run(f"reset-usage:{username}", _fn)
 
-            user_resource = self._get_um_user(api)
-            users = user_resource.get(name=name)
-            if users:
-                user_id = self._resolve_id(users[0])
+    def remove_user(self, username: str) -> None:
+        """Remove the user and its profile assignments (packages are untouched)."""
+
+        def _fn(api) -> None:
+            up_resource = self._user_profiles(api)
+            for assignment in up_resource.get(user=username):
+                assignment_id = self._resolve_id(assignment)
+                if assignment_id:
+                    up_resource.remove(id=assignment_id)
+
+            resource = self._users(api)
+            for entry in resource.get(name=username):
+                user_id = self._resolve_id(entry)
                 if user_id:
-                    user_resource.remove(id=user_id)
+                    resource.remove(id=user_id)
 
-            # Remove the expiry scheduler if present.
-            self._remove_scheduler(api, name)
+        self._run(f"remove-user:{username}", _fn)
 
     # ------------------------------------------------------------------ #
-    # Profile / limitation (data cap) provisioning
+    # Charging (assign a catalog package to a user)
     # ------------------------------------------------------------------ #
-    def _ensure_profile(self, api, username: str) -> str:
-        """Create the per-user profile if missing and return its id."""
-        profile_resource = self._get_um_profile(api)
-        profile_name = self._profile_name(username)
+    def assign_package(
+        self,
+        *,
+        username: str,
+        password: str = "",
+        profile_name: str,
+        shared_users: int | None = None,
+        replace_existing: bool = True,
+    ) -> dict[str, Any]:
+        """Apply an internet package to a user by assigning its profile.
 
-        existing = profile_resource.get(name=profile_name)
-        if existing:
-            return self._resolve_id(existing[0])
-
-        created = profile_resource.add(name=profile_name, validity="unlimited")
-        if created and isinstance(created, list) and created:
-            return self._resolve_id(created[0])
-        if isinstance(created, dict):
-            return self._resolve_id(created)
-        return self._resolve_id(profile_resource.get(name=profile_name)[0])
-
-    def set_user_validity(self, username: str, valid_days: int | None) -> None:
-        """Set User Manager profile validity for a user.
-
-        - valid_days=None => unlimited
-        - valid_days=N    => Nd (calendar validity from first login, handled by UM)
+        The operation is idempotent: assigning the same profile twice does not
+        create a duplicate ``user-profile`` entry.
         """
-        with self._connect() as api:
-            profile_resource = self._get_um_profile(api)
-            profile_id = self._ensure_profile(api, username)
-            validity = f"{int(valid_days)}d" if valid_days is not None else "unlimited"
-            profile_resource.set(id=profile_id, validity=validity)
-            # Ensure profile is assigned to user even when only validity is managed.
-            self._assign_profile_to_user(api, username, profile_id)
 
-    def _ensure_limitation(
-        self, api, username: str, data_limit_bytes: int | None
-    ) -> str | None:
-        """Create/update the per-user limitation. Returns the limitation id, or
-        None when data_limit_bytes is None (no cap)."""
-        limitation_resource = self._get_um_limitation(api)
-        limitation_name = self._limitation_name(username)
-
-        existing = limitation_resource.get(name=limitation_name)
-
-        if data_limit_bytes is None:
-            # No data cap: remove any existing limitation + links.
-            if existing:
-                self._unlink_limitation_from_profile(
-                    api, username, self._resolve_id(existing[0])
+        def _fn(api) -> dict[str, Any]:
+            profiles = self._profiles(api).get(name=profile_name)
+            if not profiles:
+                raise MikrotikError(
+                    f"Profile '{profile_name}' does not exist on the device; "
+                    "define the package first"
                 )
-                limitation_resource.remove(id=self._resolve_id(existing[0]))
-            return None
 
-        if existing:
-            limitation_id = self._resolve_id(existing[0])
-            limitation_resource.set(
-                id=limitation_id, **{"transfer-limit": str(data_limit_bytes)}
-            )
-            return limitation_id
+            user_resource = self._users(api)
+            existing_user = user_resource.get(name=username)
+            if not existing_user:
+                params: dict[str, str] = {"name": username, "password": password or ""}
+                if shared_users is not None:
+                    params["shared-users"] = str(int(shared_users))
+                user_resource.add(**params)
+                existing_user = user_resource.get(name=username)
+            elif shared_users is not None:
+                user_resource.set(
+                    id=self._resolve_id(existing_user[0]),
+                    **{"shared-users": str(int(shared_users))},
+                )
 
-        created = limitation_resource.add(
-            name=limitation_name,
-            **{"transfer-limit": str(data_limit_bytes)},
+            user_id = self._resolve_id(existing_user[0]) if existing_user else None
+
+            up_resource = self._user_profiles(api)
+            assignments = up_resource.get(user=username)
+            already_assigned = False
+            for assignment in assignments:
+                if assignment.get("profile") == profile_name:
+                    already_assigned = True
+                    continue
+                if replace_existing:
+                    assignment_id = self._resolve_id(assignment)
+                    if assignment_id:
+                        up_resource.remove(id=assignment_id)
+
+            if not already_assigned:
+                up_resource.add(user=username, profile=profile_name)
+
+            # Make sure the user is active after a successful charge.
+            if user_id:
+                user_resource.set(id=user_id, disabled="no")
+
+            return {
+                "username": username,
+                "um_user_id": user_id,
+                "profile": profile_name,
+                "already_assigned": already_assigned,
+            }
+
+        return self._run(f"assign-package:{username}", _fn)
+
+    # ------------------------------------------------------------------ #
+    # State / usage
+    # ------------------------------------------------------------------ #
+    def get_user_profiles(self, username: str) -> list[dict[str, Any]]:
+        return self._run(
+            f"user-profiles:{username}",
+            lambda api: list(self._user_profiles(api).get(user=username)),
         )
-        if created and isinstance(created, list) and created:
-            return self._resolve_id(created[0])
-        if isinstance(created, dict):
-            return self._resolve_id(created)
-        return self._resolve_id(limitation_resource.get(name=limitation_name)[0])
 
-    def _link_profile_limitation(
-        self, api, username: str, profile_id: str, limitation_id: str
-    ) -> None:
-        """Idempotently link a limitation to a profile."""
-        pl_resource = self._get_um_profile_limitation(api)
-        existing = pl_resource.get(
-            profile=str(profile_id), limitation=str(limitation_id)
-        )
-        if existing:
-            return
-        pl_resource.add(profile=str(profile_id), limitation=str(limitation_id))
+    def get_profile_limit_bytes(self, profile_name: str) -> int | None:
+        """Total transfer limit (bytes) of the limitations linked to a profile."""
 
-    def _unlink_limitation_from_profile(
-        self, api, username: str, limitation_id: str | None
-    ) -> None:
-        if not limitation_id:
-            return
-        pl_resource = self._get_um_profile_limitation(api)
-        for link in pl_resource.get(limitation=str(limitation_id)):
-            link_id = self._resolve_id(link)
-            if link_id:
-                pl_resource.remove(id=link_id)
+        def _fn(api) -> int | None:
+            links = self._profile_limitations(api).get(profile=profile_name)
+            if not links:
+                return None
+            total = 0
+            found = False
+            limitation_resource = self._limitations(api)
+            for link in links:
+                name = link.get("limitation")
+                if not name:
+                    continue
+                for limitation in limitation_resource.get(name=name):
+                    transfer = limitation.get("transfer-limit")
+                    if transfer:
+                        try:
+                            total += int(transfer)
+                            found = True
+                        except (TypeError, ValueError):
+                            continue
+            return total if found else None
 
-    def _assign_profile_to_user(self, api, username: str, profile_id: str) -> None:
-        """Idempotently assign the profile to the User Manager user."""
-        user_profile_resource = self._get_um_user_profile(api)
-        _, _, user_id = self._get_um_user_entry(api, username)
+        return self._run(f"profile-limit:{profile_name}", _fn)
 
-        existing = user_profile_resource.get(user=str(user_id), profile=str(profile_id))
-        if existing:
-            return
-        user_profile_resource.add(user=str(user_id), profile=str(profile_id))
-
-    def _ensure_profile_and_limitation(
-        self, api, username: str, data_limit_bytes: int | None
-    ) -> None:
-        """Idempotently provision profile + limitation + links + user assignment."""
-        profile_id = self._ensure_profile(api, username)
-        limitation_id = self._ensure_limitation(api, username, data_limit_bytes)
-        if limitation_id:
-            self._link_profile_limitation(api, username, profile_id, limitation_id)
-        self._assign_profile_to_user(api, username, profile_id)
-
-    def _teardown_profile_and_limitation(self, api, username: str) -> None:
-        """Remove user-profile, profile-limitation, limitation and profile for a user."""
-        profile_name = self._profile_name(username)
-        limitation_name = self._limitation_name(username)
-
-        profile_resource = self._get_um_profile(api)
-        limitation_resource = self._get_um_limitation(api)
-        user_profile_resource = self._get_um_user_profile(api)
-        pl_resource = self._get_um_profile_limitation(api)
-
-        # Remove user-profile assignments for this profile.
-        profiles = profile_resource.get(name=profile_name)
-        if profiles:
-            profile_id = self._resolve_id(profiles[0])
-            for up in user_profile_resource.get(profile=str(profile_id)):
-                up_id = self._resolve_id(up)
-                if up_id:
-                    user_profile_resource.remove(id=up_id)
-            for pl in pl_resource.get(profile=str(profile_id)):
-                pl_id = self._resolve_id(pl)
-                if pl_id:
-                    pl_resource.remove(id=pl_id)
-
-        # Remove the limitation + its links.
-        limitations = limitation_resource.get(name=limitation_name)
-        if limitations:
-            limitation_id = self._resolve_id(limitations[0])
-            for pl in pl_resource.get(limitation=str(limitation_id)):
-                pl_id = self._resolve_id(pl)
-                if pl_id:
-                    pl_resource.remove(id=pl_id)
-            limitation_resource.remove(id=limitation_id)
-
-        # Remove the profile.
-        for profile in profiles:
-            profile_id = self._resolve_id(profile)
-            if profile_id:
-                profile_resource.remove(id=profile_id)
-
-    # ------------------------------------------------------------------ #
-    # Public data-limit API
-    # ------------------------------------------------------------------ #
-    def set_user_data_limit(self, username: str, data_limit_gb: float) -> int:
-        """Set the user's total data limit (in GB). Returns the cap in bytes."""
-        with self._connect() as api:
-            self._ensure_user_or_create(api, username)
-            data_limit_bytes = self._gb_to_bytes(data_limit_gb)
-            self._ensure_profile_and_limitation(api, username, data_limit_bytes)
-            return data_limit_bytes
-
-    def update_user_data_limit(
-        self, username: str, data_limit_gb: float, *, accumulate: bool
-    ) -> int:
-        """Update the user's data cap. When accumulate=True the amount is added to
-        the existing cap. Returns the new cap in bytes."""
-        with self._connect() as api:
-            self._ensure_user_or_create(api, username)
-            new_limit = self._gb_to_bytes(data_limit_gb)
-            if accumulate:
-                new_limit += self.get_user_data_limit(username)
-
-            self._ensure_profile_and_limitation(api, username, new_limit)
-            return new_limit
-
-    def clear_user_quota(self, username: str) -> None:
-        """Remove the data cap for the user (unlimited)."""
-        with self._connect() as api:
-            self._ensure_profile_and_limitation(api, username, None)
-
-    def _ensure_user_or_create(self, api, username: str) -> None:
-        """Make sure the UM user exists; create with an empty password if missing."""
-        user_resource = self._get_um_user(api)
-        if not user_resource.get(name=username):
-            user_resource.add(name=username, password="")
-
-    # ------------------------------------------------------------------ #
-    # Sessions / usage (new UM abilities)
-    # ------------------------------------------------------------------ #
     def list_sessions(self, username: str, active_only: bool = False) -> list[dict]:
-        """Return User Manager sessions for a user (active and/or history)."""
-        with self._connect() as api:
-            session_resource = self._get_um_session(api)
-            sessions = session_resource.get(user=username)
-            result = []
-            for s in sessions:
-                # 'active' is typically a boolean string in UM session entries.
-                is_active = s.get("active") in ("true", "yes", "1", True)
+        def _fn(api) -> list[dict]:
+            result: list[dict] = []
+            for s in self._sessions(api).get(user=username):
+                is_active = self._as_bool(s.get("active"))
                 if active_only and not is_active:
                     continue
                 result.append(
@@ -495,90 +542,109 @@ class UserManagerClient:
                 )
             return result
 
+        return self._run(f"list-sessions:{username}", _fn)
+
     def terminate_sessions(self, username: str) -> int:
-        """Terminate all active sessions for a user. Returns the number removed."""
-        with self._connect() as api:
-            return self._terminate_sessions(api, username)
+        return self._run(
+            f"terminate-sessions:{username}",
+            lambda api: self._terminate_sessions(api, username),
+        )
 
     def _terminate_sessions(self, api, username: str) -> int:
-        session_resource = self._get_um_session(api)
-        sessions = session_resource.get(user=username)
+        resource = self._sessions(api)
         count = 0
-        for s in sessions:
-            is_active = s.get("active") in ("true", "yes", "1", True)
-            if not is_active:
+        for s in resource.get(user=username):
+            if not self._as_bool(s.get("active")):
                 continue
             sid = self._resolve_id(s)
             if sid:
-                session_resource.remove(id=sid)
+                resource.remove(id=sid)
                 count += 1
         return count
 
-    def get_user_usage(self, username: str) -> dict:
-        """Return the data cap (bytes), consumed (bytes) and remaining (bytes)."""
-        with self._connect() as api:
-            limit = self.get_user_data_limit(username)
+    def get_user_state(self, username: str) -> dict[str, Any]:
+        """Return the full device-side state of a user.
+
+        Includes the assigned profile, quota, consumption and remaining bytes.
+        This is the single source of truth used to detect conflicts with the
+        local database.
+        """
+
+        def _fn(api) -> dict[str, Any]:
+            users = self._users(api).get(name=username)
+            if not users:
+                return {
+                    "username": username,
+                    "exists": False,
+                    "disabled": None,
+                    "profile": None,
+                    "limit_bytes": None,
+                    "consumed_bytes": 0,
+                    "remaining_bytes": None,
+                    "active_sessions": 0,
+                }
+
+            user = users[0]
+            assignments = self._user_profiles(api).get(user=username)
+            profile_name = assignments[0].get("profile") if assignments else None
+            end_time = assignments[0].get("end-time") if assignments else None
+
+            limit_bytes = None
+            if profile_name:
+                links = self._profile_limitations(api).get(profile=profile_name)
+                limitation_resource = self._limitations(api)
+                total = 0
+                found = False
+                for link in links:
+                    name = link.get("limitation")
+                    if not name:
+                        continue
+                    for limitation in limitation_resource.get(name=name):
+                        transfer = limitation.get("transfer-limit")
+                        if transfer:
+                            try:
+                                total += int(transfer)
+                                found = True
+                            except (TypeError, ValueError):
+                                continue
+                limit_bytes = total if found else None
+
             consumed = 0
-            for s in self.list_sessions(username):
-                for key in ("bytes_in", "bytes_out", "download", "upload"):
-                    val = s.get(key)
-                    if val:
+            active_sessions = 0
+            for s in self._sessions(api).get(user=username):
+                if self._as_bool(s.get("active")):
+                    active_sessions += 1
+                for key in ("bytes-in", "bytes-out", "download", "upload"):
+                    value = s.get(key)
+                    if value:
                         try:
-                            consumed += int(val)
+                            consumed += int(value)
                         except (TypeError, ValueError):
-                            pass
-            remaining = (limit - consumed) if limit else None
+                            continue
+
+            remaining = (limit_bytes - consumed) if limit_bytes else None
             return {
                 "username": username,
-                "limit_bytes": limit or None,
+                "exists": True,
+                "disabled": self._as_bool(user.get("disabled")),
+                "profile": profile_name,
+                "end_time": end_time,
+                "limit_bytes": limit_bytes,
                 "consumed_bytes": consumed,
                 "remaining_bytes": remaining,
+                "active_sessions": active_sessions,
             }
 
-    # ------------------------------------------------------------------ #
-    # Scheduler (legacy calendar expiry)
-    # ------------------------------------------------------------------ #
-    def _remove_scheduler(self, api, username: str) -> None:
-        scheduler = self._get_scheduler_resource(api)
-        schedule_name = self._schedule_name(username)
-        existing = scheduler.get(name=schedule_name)
-        if existing:
-            sched_id = self._resolve_id(existing[0])
-            if sched_id:
-                scheduler.remove(id=sched_id)
+        return self._run(f"user-state:{username}", _fn)
 
-    def schedule_user_disable(self, username: str, run_at: datetime | None) -> None:
-        """Create or remove a MikroTik schedule that disables the UM user at the
-        given datetime. Pass run_at=None to remove an existing schedule."""
-        schedule_name = self._schedule_name(username)
+    def get_user_usage(self, username: str) -> dict[str, Any]:
+        state = self.get_user_state(username)
+        return {
+            "username": username,
+            "limit_bytes": state.get("limit_bytes"),
+            "consumed_bytes": state.get("consumed_bytes", 0),
+            "remaining_bytes": state.get("remaining_bytes"),
+        }
 
-        with self._connect() as api:
-            scheduler = self._get_scheduler_resource(api)
-
-            # Always remove any existing entry first to keep it idempotent.
-            existing = scheduler.get(name=schedule_name)
-            if existing:
-                sched_id = self._resolve_id(existing[0])
-                if sched_id:
-                    scheduler.remove(id=sched_id)
-
-            if run_at is None:
-                return
-
-            # Disable the UM user, kill its active session, then self-remove.
-            scheduler_script = (
-                f"/user-manager/user set [find name={username}] disabled=yes; "
-                f"/user-manager/session remove [find user={username}]; "
-                f"/system scheduler remove [find name={schedule_name}];"
-            )
-            scheduler.add(
-                name=schedule_name,
-                start_time=run_at.strftime("%H:%M:%S"),
-                start_date=run_at.strftime("%b/%d/%Y").lower(),
-                on_event=scheduler_script,
-                interval="00:00:00",
-            )
-
-
-# Backwards-compatible alias so existing imports keep working during the migration.
-MikroTikClient = UserManagerClient
+    def list_users(self) -> list[dict[str, Any]]:
+        return self._run("list-users", lambda api: list(self._users(api).get()))
