@@ -14,9 +14,11 @@ from fastapi import HTTPException
 from sqlalchemy.orm import Session
 
 from app.models.models import (
+    BpmsUser,
     InternetPackage,
     LogLevel,
     MappingStatus,
+    MikrotikUserMapping,
     UsageSnapshot,
 )
 from app.services import device_service, user_service
@@ -51,6 +53,7 @@ def refresh_user_status(
     if mapping and mapping.current_package_id:
         expected_package = db.get(InternetPackage, mapping.current_package_id)
 
+    state = _with_usage_offset(state, mapping.usage_offset_bytes if mapping else 0)
     conflict, detail = _detect_conflict(state, expected_package)
 
     now = datetime.utcnow()
@@ -111,6 +114,71 @@ def refresh_user_status(
         "conflict_detail": detail,
         "captured_at": now,
     }
+
+
+def capture_device_snapshots(db: Session, *, device_id: int) -> dict[str, Any]:
+    """Capture live usage snapshots for every known user on one device."""
+    device = device_service.get_device(db, device_id)
+    client = device_service.get_client(device)
+    try:
+        device_users = client.list_users()
+    except MikrotikError as exc:
+        raise HTTPException(status_code=502, detail=f"Failed to read device: {exc}")
+
+    mappings = (
+        db.query(MikrotikUserMapping)
+        .filter(MikrotikUserMapping.device_id == device.id)
+        .all()
+    )
+    mappings_by_username = {mapping.mikrotik_username: mapping for mapping in mappings}
+    users_by_username = {
+        user.username: user
+        for user in db.query(BpmsUser).filter(BpmsUser.is_active.is_(True)).all()
+    }
+    counters: dict[str, Any] = {
+        "device_id": device.id,
+        "users_found_on_device": 0,
+        "snapshots_created": 0,
+        "untracked_on_device": 0,
+        "errors": [],
+    }
+
+    for entry in device_users:
+        name = entry.get("name")
+        if name is None:
+            continue
+        username = str(name)
+        counters["users_found_on_device"] += 1
+        mapping = mappings_by_username.get(username)
+        user = mapping.user if mapping else users_by_username.get(username)
+        if user is None:
+            counters["untracked_on_device"] += 1
+            continue
+        if mapping is None:
+            mapping = user_service.get_or_create_mapping(
+                db, user=user, device=device, mikrotik_username=username, commit=False
+            )
+            mappings_by_username[username] = mapping
+        try:
+            refresh_user_status(db, user_id=user.id, device_id=device.id)
+            counters["snapshots_created"] += 1
+        except HTTPException as exc:
+            counters["errors"].append(f"{username}: {exc.detail}")
+
+    return counters
+
+
+def _with_usage_offset(state: dict[str, Any], usage_offset_bytes: int) -> dict[str, Any]:
+    """Add preserved historical usage after a User Manager account recreation."""
+    offset = max(usage_offset_bytes, 0)
+    if not offset:
+        return state
+    adjusted = dict(state)
+    consumed = int(adjusted.get("consumed_bytes") or 0) + offset
+    adjusted["consumed_bytes"] = consumed
+    limit = adjusted.get("limit_bytes")
+    adjusted["remaining_bytes"] = max(int(limit) - consumed, 0) if limit else None
+    return adjusted
 
 
 def _detect_conflict(

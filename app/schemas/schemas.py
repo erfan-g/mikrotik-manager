@@ -69,7 +69,6 @@ class DeviceHealth(BaseModel):
 class InternetPackageCreate(BaseModel):
     code: str = Field(description="Business code of the package, e.g. BPMS package id")
     name: str
-    device_id: int
     description: Optional[str] = None
     profile_name: Optional[str] = Field(
         default=None,
@@ -82,7 +81,10 @@ class InternetPackageCreate(BaseModel):
     data_limit_gb: Optional[float] = Field(default=None, gt=0)
     validity_days: Optional[int] = Field(default=None, ge=1)
     rate_limit: Optional[str] = Field(
-        default=None, description="RouterOS rate-limit string, e.g. '4M/1M'"
+        default=None,
+        description=(
+            "Download/upload speed limit, e.g. '4M/1M'; mapped to User Manager RX/TX limits."
+        ),
     )
     shared_users: Optional[int] = Field(default=None, ge=1)
     is_active: bool = True
@@ -103,7 +105,6 @@ class InternetPackageRead(ORMModel):
     code: str
     name: str
     description: Optional[str] = None
-    device_id: int
     profile_name: str
     limitation_name: Optional[str] = None
     data_limit_bytes: Optional[int] = None
@@ -176,6 +177,46 @@ class UserSyncResult(BaseModel):
     already_present: int
     failed: int
     errors: list[str] = Field(default_factory=list)
+
+
+class MikrotikDeviceSyncResult(BaseModel):
+    job_id: int
+    device_id: int
+    status: SyncJobStatus
+    users_processed: int
+    users_created_on_device: int
+    users_skipped_without_active_charge: int
+    users_already_on_device: int
+    packages_restored: int
+    mappings_synced: int
+    snapshots_created: int
+    untracked_on_device: int
+    errors: list[str] = Field(default_factory=list)
+    started_at: datetime
+    finished_at: Optional[datetime] = None
+
+
+class DeviceSnapshotResult(BaseModel):
+    device_id: int
+    users_found_on_device: int
+    snapshots_created: int
+    untracked_on_device: int
+    errors: list[str] = Field(default_factory=list)
+
+
+class UsageSnapshotRead(ORMModel):
+    id: int
+    user_id: int
+    device_id: int
+    limit_bytes: Optional[int] = None
+    consumed_bytes: int
+    remaining_bytes: Optional[int] = None
+    valid_until: Optional[datetime] = None
+    profile_name: Optional[str] = None
+    disabled: bool
+    has_conflict: bool
+    conflict_detail: Optional[str] = None
+    captured_at: datetime
 
 
 class InternetStatusRead(BaseModel):
@@ -293,3 +334,10 @@ class OperationLogRead(ORMModel):
     message: Optional[str] = None
     payload: Optional[dict[str, Any]] = None
     created_at: datetime
+
+
+class MikrotikSyncStatusRead(BaseModel):
+    status: str
+    current: Optional[SyncJobRead] = None
+    latest: Optional[SyncJobRead] = None
+    recent: list[SyncJobRead] = Field(default_factory=list)

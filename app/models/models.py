@@ -107,7 +107,6 @@ class MikrotikDevice(Base):
     mappings: Mapped[list["MikrotikUserMapping"]] = relationship(
         back_populates="device", cascade="all, delete-orphan"
     )
-    packages: Mapped[list["InternetPackage"]] = relationship(back_populates="device")
 
 
 # --------------------------------------------------------------------------- #
@@ -121,18 +120,15 @@ class InternetPackage(Base):
     """
 
     __tablename__ = "internet_packages"
-    __table_args__ = (
-        UniqueConstraint("device_id", "code", name="uq_package_device_code"),
-    )
+    __table_args__ = (UniqueConstraint("code", name="uq_package_code"),)
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, index=True)
     code: Mapped[str] = mapped_column(String(64), index=True)
     name: Mapped[str] = mapped_column(String(120))
     description: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
 
-    device_id: Mapped[int] = mapped_column(
-        ForeignKey("mikrotik_devices.id", ondelete="CASCADE"), index=True
-    )
+    # Packages are global catalog entries. Their RouterOS profile/limitation is
+    # provisioned lazily on a selected device during charge or synchronization.
 
     # Mapping to MikroTik User Manager objects.
     profile_name: Mapped[str] = mapped_column(String(120))
@@ -151,7 +147,6 @@ class InternetPackage(Base):
         DateTime, default=utcnow, onupdate=utcnow
     )
 
-    device: Mapped[MikrotikDevice] = relationship(back_populates="packages")
 
 
 # --------------------------------------------------------------------------- #
@@ -209,6 +204,8 @@ class MikrotikUserMapping(Base):
         ForeignKey("internet_packages.id", ondelete="SET NULL"), nullable=True
     )
     valid_until: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
+    # Historical usage retained when a deleted User Manager account is restored.
+    usage_offset_bytes: Mapped[int] = mapped_column(BigInteger, default=0)
     last_synced_at: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
 
     created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)

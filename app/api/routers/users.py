@@ -16,6 +16,7 @@ from app.schemas.schemas import (
     BpmsUserUpdate,
     InternetStatusRead,
     MappingRead,
+    UsageSnapshotRead,
     PasswordUpdate,
     SessionRead,
     SharedUsersUpdate,
@@ -136,6 +137,20 @@ def internet_status(
             )
 
     return usage_service.refresh_user_status(db, user_id=user_id, device_id=device_id)
+
+
+@router.get("/{user_id}/snapshots", response_model=list[UsageSnapshotRead])
+def list_snapshots(
+    user_id: int,
+    device_id: Optional[int] = Query(default=None),
+    limit: int = Query(default=50, ge=1, le=500),
+    db: Session = Depends(get_db),
+):
+    """Return stored usage snapshots, newest first."""
+    user_service.get_user(db, user_id)
+    return usage_service.list_snapshots(
+        db, user_id=user_id, device_id=device_id, limit=limit
+    )
 
 
 @router.post("/{user_id}/refresh", response_model=InternetStatusRead)

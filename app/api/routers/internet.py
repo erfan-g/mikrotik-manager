@@ -63,3 +63,9 @@ def get_charge(request_id: str, db: Session = Depends(get_db)):
 def retry_charge(request_id: str, db: Session = Depends(get_db)):
     """Retry a pending or failed charge request."""
     return charge_service.retry_charge(db, request_id)
+
+
+@router.delete("/charges/{request_id}", status_code=204)
+def delete_charge(request_id: str, db: Session = Depends(get_db)):
+    """Delete a charge record without changing live RouterOS access."""
+    charge_service.delete_charge(db, request_id)

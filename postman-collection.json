@@ -1,35 +1,52 @@
 {
   "info": {
-    "name": "MikroTik Manager API",
-    "_postman_id": "d6c9f5f8-9f1e-4c66-9c6f-1f2f7a8a1234",
-    "description": "Postman collection generated from OpenAPI 3.1 schema",
+    "name": "MikroTik Internet Management API",
+    "_postman_id": "b5631c6d-0f0b-4e8a-85f2-fca08db872f6",
+    "description": "کالکشن کامل تمام APIهای سامانه مدیریت اینترنت و واسط اتصال BPMS به MikroTik User Manager v7. راهنما: فیلدهای نمونه در body مشخص شده‌اند؛ توضیح هر درخواست، فیلدهای اجباری و اختیاری و قواعد اعتبارسنجی را شرح می‌دهد. متغیرهای اولیه در سطح کالکشن تعریف شده‌اند؛ پس از ایجاد دستگاه، بسته و کاربر، متغیرهای deviceId، packageId، userId و requestId با شناسه‌های واقعی مقداردهی می‌شوند.",
     "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
   },
   "variable": [
     {
       "key": "baseUrl",
       "value": "http://localhost:8000"
+    },
+    {
+      "key": "deviceId",
+      "value": "1"
+    },
+    {
+      "key": "packageId",
+      "value": "1"
+    },
+    {
+      "key": "userId",
+      "value": "1"
+    },
+    {
+      "key": "requestId",
+      "value": "charge-2026-0001"
     }
   ],
   "item": [
     {
-      "name": "Routers",
+      "name": "System",
       "item": [
         {
-          "name": "List Routers",
+          "name": "Health",
           "request": {
             "method": "GET",
             "header": [],
-            "url": {
-              "raw": "{{baseUrl}}/api/routers/",
-              "host": ["{{baseUrl}}"],
-              "path": ["api", "routers", ""]
-            },
-            "description": "List all configured routers."
+            "url": "{{baseUrl}}/health",
+            "description": "بدون فیلد یا پارامتر اجباری. برای بررسی وضعیت سلامت کلی و در دسترس بودن سرویس استفاده می‌شود."
           }
-        },
+        }
+      ]
+    },
+    {
+      "name": "MikroTik Devices",
+      "item": [
         {
-          "name": "Create Router",
+          "name": "Create Device",
           "request": {
             "method": "POST",
             "header": [
@@ -40,52 +57,141 @@
             ],
             "body": {
               "mode": "raw",
-              "raw": "{\n  \"name\": \"Main Router\",\n  \"host\": \"192.168.88.1\",\n  \"port\": 8728,\n  \"username\": \"admin\",\n  \"password\": \"password123\"\n}"
+              "raw": "{\n  \"name\": \"office-router\",\n  \"host\": \"192.168.88.1\",\n  \"username\": \"api-user\",\n  \"password\": \"change-this-secret\",\n  \"api_port\": 8728,\n  \"use_ssl\": false\n}"
             },
-            "url": {
-              "raw": "{{baseUrl}}/api/routers/",
-              "host": ["{{baseUrl}}"],
-              "path": ["api", "routers", ""]
-            },
-            "description": "Create a new MikroTik router configuration."
+            "url": "{{baseUrl}}/api/mikrotiks",
+            "description": "اجباری: name، host، username، password. اختیاری: api_port (پیش‌فرض 8728، بین 1 تا 65535) و use_ssl (پیش‌فرض false). اتصال دستگاه قبل از ثبت بررسی می‌شود."
           }
         },
         {
-          "name": "Delete Router",
-          "request": {
-            "method": "DELETE",
-            "header": [],
-            "url": {
-              "raw": "{{baseUrl}}/api/routers/:router_id",
-              "host": ["{{baseUrl}}"],
-              "path": ["api", "routers", ":router_id"],
-              "variable": [
-                {
-                  "key": "router_id",
-                  "value": "1"
-                }
-              ]
-            },
-            "description": "Delete a router configuration."
-          }
-        },
-        {
-          "name": "Router Health",
+          "name": "List Devices",
           "request": {
             "method": "GET",
             "header": [],
-            "url": {
-              "raw": "{{baseUrl}}/api/routers/:router_id/health",
-              "host": ["{{baseUrl}}"],
-              "path": ["api", "routers", ":router_id", "health"],
-              "variable": [
-                {
-                  "key": "router_id",
-                  "value": "1"
-                }
-              ]
+            "url": "{{baseUrl}}/api/mikrotiks",
+            "description": "فهرست تمام دستگاه‌های MikroTik ثبت‌شده در سامانه."
+          }
+        },
+        {
+          "name": "Get Device",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": "{{baseUrl}}/api/mikrotiks/{{deviceId}}",
+            "description": "پارامتر مسیر deviceId اجباری است. اطلاعات و مشخصات اتصال یک دستگاه خاص را برمی‌گرداند."
+          }
+        },
+        {
+          "name": "Update Device",
+          "request": {
+            "method": "PUT",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"name\": \"office-router-updated\",\n  \"host\": \"192.168.88.1\",\n  \"username\": \"api-user\",\n  \"password\": \"new-secret-password\",\n  \"api_port\": 8728,\n  \"use_ssl\": false,\n  \"is_active\": true\n}"
             },
-            "description": "Check health of a configured router."
+            "url": "{{baseUrl}}/api/mikrotiks/{{deviceId}}",
+            "description": "پارامتر مسیر deviceId اجباری است. تمام فیلدها اختیاری هستند ولی حداقل یک فیلد باید ارسال شود. در صورت ویرایش اطلاعات اتصال، دسترسی به روتر مجدداً ارزیابی می‌شود."
+          }
+        },
+        {
+          "name": "Delete Device",
+          "request": {
+            "method": "DELETE",
+            "header": [],
+            "url": "{{baseUrl}}/api/mikrotiks/{{deviceId}}",
+            "description": "پارامتر مسیر deviceId اجباری است. رکورد تنظیمات دستگاه را از سامانه حذف می‌کند."
+          }
+        },
+        {
+          "name": "Device Health",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": "{{baseUrl}}/api/mikrotiks/{{deviceId}}/health",
+            "description": "پارامتر مسیر deviceId اجباری است. وضعیت اتصال به دستگاه و در دسترس بودن سرویس User Manager را برمی‌گرداند."
+          }
+        },
+        {
+          "name": "Capture Device Snapshots",
+          "request": {
+            "method": "POST",
+            "header": [],
+            "url": "{{baseUrl}}/api/mikrotiks/{{deviceId}}/snapshots",
+            "description": "پارامتر مسیر deviceId اجباری است. وضعیت مصرف تمام کاربران موجود روی دستگاه را خوانده و snapshot ثبت می‌کند."
+          }
+        }
+      ]
+    },
+    {
+      "name": "Internet Packages",
+      "item": [
+        {
+          "name": "Create Package",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"code\": \"20GB-30D\",\n  \"name\": \"بسته ۲۰ گیگ ۳۰ روزه\",\n  \"data_limit_gb\": 20,\n  \"validity_days\": 30,\n  \"rate_limit\": \"10M/10M\",\n  \"shared_users\": 1\n}"
+            },
+            "url": "{{baseUrl}}/api/packages",
+            "description": "اجباری: code و name. اختیاری: description، data_limit_gb (مثبت)، validity_days (حداقل 1)، rate_limit، shared_users (حداقل 1)، profile_name، limitation_name و is_active. Package یک کاتالوگ سراسری است و device_id ندارد؛ Profile و Limitation آن هنگام شارژ یا بازیابی روی دستگاه هدف ساخته می‌شوند. rate_limit را با قالب دانلود/آپلود مانند 10M/2M بفرستید؛ سرویس آن را به rate-limit-rx و rate-limit-tx موردنیاز User Manager v7 تبدیل می‌کند. اگر profile_name نفرستید pkg_<code> و در صورت نیاز به limitation، lim_<code> استفاده می‌شود. code در کل کاتالوگ یکتا است."
+          }
+        },
+        {
+          "name": "List Packages",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": "{{baseUrl}}/api/packages?only_active=true",
+            "description": "فهرست بسته‌های سراسری. پارامتر query اختیاری only_active (پیش‌فرض false) برای نمایش فقط بسته‌های فعال است."
+          }
+        },
+        {
+          "name": "Get Package",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": "{{baseUrl}}/api/packages/{{packageId}}",
+            "description": "پارامتر مسیر packageId اجباری است. جزئیات بسته سراسری را نمایش می‌دهد."
+          }
+        },
+        {
+          "name": "Update Package",
+          "request": {
+            "method": "PUT",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"name\": \"بسته ۲۰ گیگ ۳۰ روزه ویرایش‌شده\",\n  \"description\": \"تغییر توضیحات یا مشخصات بسته\",\n  \"data_limit_gb\": 25,\n  \"validity_days\": 30,\n  \"rate_limit\": \"20M/20M\",\n  \"shared_users\": 1,\n  \"is_active\": true\n}"
+            },
+            "url": "{{baseUrl}}/api/packages/{{packageId}}",
+            "description": "پارامتر مسیر packageId اجباری است. تمام فیلدهای name، description، data_limit_gb، validity_days، rate_limit، shared_users و is_active اختیاری‌اند. تغییرات در شارژها یا عملیات بازیابی بعدی روی روترها اعمال خواهند شد."
+          }
+        },
+        {
+          "name": "Delete Package",
+          "request": {
+            "method": "DELETE",
+            "header": [],
+            "url": "{{baseUrl}}/api/packages/{{packageId}}",
+            "description": "پارامتر مسیر packageId اجباری است. حذف، فقط Package را از کاتالوگ محلی پاک می‌کند و Profile/Limitationهای موجود روی دستگاه‌ها را حذف نمی‌کند."
           }
         }
       ]
@@ -93,19 +199,6 @@
     {
       "name": "Users",
       "item": [
-        {
-          "name": "List Users",
-          "request": {
-            "method": "GET",
-            "header": [],
-            "url": {
-              "raw": "{{baseUrl}}/api/users/",
-              "host": ["{{baseUrl}}"],
-              "path": ["api", "users", ""]
-            },
-            "description": "List all users."
-          }
-        },
         {
           "name": "Create User",
           "request": {
@@ -118,14 +211,64 @@
             ],
             "body": {
               "mode": "raw",
-              "raw": "{\n  \"username\": \"testuser\",\n  \"password\": \"securepassword\"\n}"
+              "raw": "{\n  \"username\": \"ali.ahmadi\",\n  \"bpms_user_id\": \"customer-1042\",\n  \"full_name\": \"علی احمدی\",\n  \"password\": \"user-secret\",\n  \"is_active\": true\n}"
             },
-            "url": {
-              "raw": "{{baseUrl}}/api/users/",
-              "host": ["{{baseUrl}}"],
-              "path": ["api", "users", ""]
+            "url": "{{baseUrl}}/api/users",
+            "description": "اجباری: username. اختیاری: bpms_user_id، full_name، password و is_active (پیش‌فرض true). username و در صورت ارسال bpms_user_id باید یکتا باشند."
+          }
+        },
+        {
+          "name": "List Users",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": "{{baseUrl}}/api/users?only_active=false",
+            "description": "فهرست کاربران شناخته‌شده. query parameter اختیاری only_active (پیش‌فرض false) برای نمایش فقط کاربران فعال است."
+          }
+        },
+        {
+          "name": "Sync Users to Device",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"device_id\": {{deviceId}},\n  \"user_ids\": [{{userId}}],\n  \"create_missing_on_device\": true\n}"
             },
-            "description": "Create a new user and ensure hotspot user exists on MikroTik routers."
+            "url": "{{baseUrl}}/api/users/sync",
+            "description": "همگام‌سازی کاربران محلی به سمت روتر MikroTik و به‌روزرسانی نگاشت‌ها (mappings). اجباری: device_id. اختیاری: user_ids (آرایه شناسه‌های کاربران محلی؛ در صورت عدم ارسال همه کاربران فعال همگام می‌شوند) و create_missing_on_device (پیش‌فرض true)."
+          }
+        },
+        {
+          "name": "Get User",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": "{{baseUrl}}/api/users/{{userId}}",
+            "description": "پارامتر مسیر userId اجباری است. اطلاعات کاربر محلی را برمی‌گرداند."
+          }
+        },
+        {
+          "name": "Update User",
+          "request": {
+            "method": "PUT",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"bpms_user_id\": \"customer-1042\",\n  \"full_name\": \"علی احمدی ویرایش‌شده\",\n  \"password\": \"new-user-secret\",\n  \"is_active\": true\n}"
+            },
+            "url": "{{baseUrl}}/api/users/{{userId}}",
+            "description": "پارامتر مسیر userId اجباری است. فیلدهای bpms_user_id، full_name، password و is_active اختیاری‌اند ولی حداقل یکی باید ارسال شود. نام کاربری قابل ویرایش نیست."
           }
         },
         {
@@ -133,18 +276,8 @@
           "request": {
             "method": "DELETE",
             "header": [],
-            "url": {
-              "raw": "{{baseUrl}}/api/users/:user_id",
-              "host": ["{{baseUrl}}"],
-              "path": ["api", "users", ":user_id"],
-              "variable": [
-                {
-                  "key": "user_id",
-                  "value": "1"
-                }
-              ]
-            },
-            "description": "Delete a user."
+            "url": "{{baseUrl}}/api/users/{{userId}}?remove_on_devices=true",
+            "description": "پارامتر مسیر userId اجباری است. query parameter اختیاری remove_on_devices با پیش‌فرض true مشخص می‌کند که کاربر از روی تمام دستگاه‌های نگاشت‌شده نیز حذف گردد."
           }
         },
         {
@@ -159,51 +292,95 @@
             ],
             "body": {
               "mode": "raw",
-              "raw": "{\n  \"new_password\": \"newsecurepassword\"\n}"
+              "raw": "{\n  \"new_password\": \"new-user-secret\"\n}"
             },
-            "url": {
-              "raw": "{{baseUrl}}/api/users/:user_id/password",
-              "host": ["{{baseUrl}}"],
-              "path": ["api", "users", ":user_id", "password"],
-              "variable": [
-                {
-                  "key": "user_id",
-                  "value": "1"
-                }
-              ]
-            },
-            "description": "Change user's hotspot password and propagate to assigned routers."
-          }
-        }
-      ]
-    },
-    {
-      "name": "Accesses",
-      "item": [
-        {
-          "name": "Create Access",
-          "request": {
-            "method": "POST",
-            "header": [
-              {
-                "key": "Content-Type",
-                "value": "application/json"
-              }
-            ],
-            "body": {
-              "mode": "raw",
-              "raw": "{\n  \"user_id\": 1,\n  \"router_id\": 1,\n  \"data_limit_gb\": 50,\n  \"valid_days\": 30\n}"
-            },
-            "url": {
-              "raw": "{{baseUrl}}/api/accesses/",
-              "host": ["{{baseUrl}}"],
-              "path": ["api", "accesses", ""]
-            },
-            "description": "Create access and corresponding hotspot user on MikroTik router."
+            "url": "{{baseUrl}}/api/users/{{userId}}/password",
+            "description": "پارامتر مسیر userId و فیلد new_password اجباری هستند. گذرواژه روی پایگاه‌داده محلی و کلیه دستگاه‌های نگاشت‌شده تغییر می‌یابد."
           }
         },
         {
-          "name": "Update Access",
+          "name": "List User Mappings",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": "{{baseUrl}}/api/users/{{userId}}/mappings",
+            "description": "پارامتر مسیر userId اجباری است. فهرست نگاشت‌های کاربر به دستگاه‌های MikroTik و وضعیت آن‌ها را بازمی‌گرداند."
+          }
+        },
+        {
+          "name": "Get Internet Status",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": "{{baseUrl}}/api/users/{{userId}}/internet-status?device_id={{deviceId}}&refresh=false",
+            "description": "پارامتر مسیر userId و query parameter دستگاه device_id اجباری هستند. refresh اختیاری است (پیش‌فرض false)؛ مقدار true باعث خواندن مستقیم و زنده از MikroTik می‌شود."
+          }
+        },
+        {
+          "name": "Refresh Internet Status",
+          "request": {
+            "method": "POST",
+            "header": [],
+            "url": "{{baseUrl}}/api/users/{{userId}}/refresh?device_id={{deviceId}}",
+            "description": "پارامتر مسیر userId و query parameter دستگاه device_id اجباری هستند. وضعیت زنده را از روتر خوانده، snapshot ذخیره کرده و مغایرت‌ها (conflicts) را شناسایی می‌کند."
+          }
+        },
+        {
+          "name": "List Usage Snapshots",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": "{{baseUrl}}/api/users/{{userId}}/snapshots?device_id={{deviceId}}&limit=50",
+            "description": "پارامتر مسیر userId اجباری است. device_id و limit اختیاری‌اند. پاسخ، snapshotهای ذخیره‌شده را از جدیدترین به قدیمی‌ترین برمی‌گرداند؛ limit پیش‌فرض 50 و حداکثر 500 است."
+          }
+        },
+        {
+          "name": "List User Sessions",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": "{{baseUrl}}/api/users/{{userId}}/sessions?device_id={{deviceId}}&active=false",
+            "description": "پارامتر مسیر userId و query parameter دستگاه device_id اجباری هستند. active اختیاری است (پیش‌فرض false)؛ مقدار true فقط نشست‌های فعال را برمی‌گرداند."
+          }
+        },
+        {
+          "name": "Terminate Active Sessions",
+          "request": {
+            "method": "DELETE",
+            "header": [],
+            "url": "{{baseUrl}}/api/users/{{userId}}/sessions?device_id={{deviceId}}",
+            "description": "پارامتر مسیر userId و query parameter device_id اجباری هستند. نشست‌های فعال کاربر را قطع می‌کند."
+          }
+        },
+        {
+          "name": "Enable User",
+          "request": {
+            "method": "POST",
+            "header": [],
+            "url": "{{baseUrl}}/api/users/{{userId}}/enable?device_id={{deviceId}}",
+            "description": "پارامتر مسیر userId و query parameter دستگاه device_id اجباری هستند. کاربر را روی روتر مقصد فعال می‌کند."
+          }
+        },
+        {
+          "name": "Disable User",
+          "request": {
+            "method": "POST",
+            "header": [],
+            "url": "{{baseUrl}}/api/users/{{userId}}/disable?device_id={{deviceId}}",
+            "description": "پارامتر مسیر userId و query parameter دستگاه device_id اجباری هستند. کاربر را روی روتر مقصد غیرفعال کرده و نشست‌های فعال آن را قطع می‌نماید."
+          }
+        },
+        {
+          "name": "Reset User Usage",
+          "request": {
+            "method": "POST",
+            "header": [],
+            "url": "{{baseUrl}}/api/users/{{userId}}/reset-usage?device_id={{deviceId}}",
+            "description": "پارامتر مسیر userId و query parameter دستگاه device_id اجباری هستند. شمارنده‌های حسابداری و مصرف کاربر را روی روتر ریست می‌کند."
+          }
+        },
+        {
+          "name": "Set Shared Users",
           "request": {
             "method": "PATCH",
             "header": [
@@ -214,39 +391,124 @@
             ],
             "body": {
               "mode": "raw",
-              "raw": "{\n  \"data_limit_gb\": 100,\n  \"valid_days\": 60\n}"
+              "raw": "{\n  \"shared_users\": 1\n}"
             },
-            "url": {
-              "raw": "{{baseUrl}}/api/accesses/:assignment_id",
-              "host": ["{{baseUrl}}"],
-              "path": ["api", "accesses", ":assignment_id"],
-              "variable": [
-                {
-                  "key": "assignment_id",
-                  "value": "1"
-                }
-              ]
+            "url": "{{baseUrl}}/api/users/{{userId}}/shared-users?device_id={{deviceId}}",
+            "description": "پارامتر مسیر userId و query parameter device_id اجباری هستند. shared_users در بدنه اختیاری است، ولی اگر ارسال شود باید عدد صحیح حداقل 1 باشد."
+          }
+        }
+      ]
+    },
+    {
+      "name": "Internet Charges",
+      "item": [
+        {
+          "name": "Charge Using Internal IDs",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"request_id\": \"{{requestId}}\",\n  \"transaction_id\": \"invoice-98021\",\n  \"user_id\": {{userId}},\n  \"device_id\": {{deviceId}},\n  \"package_id\": {{packageId}},\n  \"source\": \"manual\"\n}"
             },
-            "description": "Update access data limit or validity."
+            "url": "{{baseUrl}}/api/internet/charge",
+            "description": "اجباری: request_id و device_id، به‌علاوه حداقل یکی از user_id یا bpms_user_id و حداقل یکی از package_id یا package_code. اختیاری: transaction_id و source (manual یا bpms؛ پیش‌فرض manual). request_id کلید جلوگیری از شارژ تکراری است؛ transaction_id شناسه پرداخت/فاکتور است و در صورت ارسال باید یکتا باشد. برای جلوگیری از ابهام، از هر جفت شناسه فقط یکی را ارسال کنید."
           }
         },
         {
-          "name": "Delete Access",
+          "name": "Charge Using External Codes",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"request_id\": \"charge-2026-0002\",\n  \"bpms_user_id\": \"customer-1042\",\n  \"device_id\": {{deviceId}},\n  \"package_code\": \"20GB-30D\"\n}"
+            },
+            "url": "{{baseUrl}}/api/internet/charge",
+            "description": "نمونهٔ شارژ با شناسهٔ کاربر بیرونی و کد تجاری Package سراسری. Package باید فعال باشد و Profile/Limitation آن در صورت نیاز روی device_id مقصد ساخته می‌شوند."
+          }
+        },
+        {
+          "name": "List Charges",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": "{{baseUrl}}/api/internet/charges?user_id={{userId}}&device_id={{deviceId}}&status=success&limit=100&offset=0",
+            "description": "تمام query parameterها اختیاری‌اند: user_id، device_id، status (pending، in_progress، success یا failed)، limit (1 تا 500، پیش‌فرض 100) و offset (پیش‌فرض 0)."
+          }
+        },
+        {
+          "name": "Get Charge Record",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": "{{baseUrl}}/api/internet/charges/{{requestId}}",
+            "description": "پارامتر مسیر requestId اجباری است. نتیجه و جزئیات یک درخواست شارژ را برمی‌گرداند."
+          }
+        },
+        {
+          "name": "Retry Charge",
+          "request": {
+            "method": "POST",
+            "header": [],
+            "url": "{{baseUrl}}/api/internet/charges/{{requestId}}/retry",
+            "description": "requestId در مسیر اجباری است. فقط درخواست‌های pending یا failed قابل تلاش مجدد هستند؛ شارژ موفق خطای 409 می‌دهد."
+          }
+        },
+        {
+          "name": "Delete Charge Record",
           "request": {
             "method": "DELETE",
             "header": [],
-            "url": {
-              "raw": "{{baseUrl}}/api/accesses/:assignment_id",
-              "host": ["{{baseUrl}}"],
-              "path": ["api", "accesses", ":assignment_id"],
-              "variable": [
-                {
-                  "key": "assignment_id",
-                  "value": "1"
-                }
-              ]
-            },
-            "description": "Delete access and optionally remove hotspot user from MikroTik router."
+            "url": "{{baseUrl}}/api/internet/charges/{{requestId}}",
+            "description": "پارامتر مسیر requestId اجباری است. فقط رکورد ChargeRequest از پایگاه‌داده حذف می‌شود؛ این endpoint Profile، کاربر یا دسترسی فعال موجود روی MikroTik را حذف نمی‌کند. رکورد حذف‌شده در Syncهای بعدی مبنای بازیابی کاربر نخواهد بود."
+          }
+        }
+      ]
+    },
+    {
+      "name": "Device Sync & Reconciliation",
+      "item": [
+        {
+          "name": "Sync MikroTik Device",
+          "request": {
+            "method": "POST",
+            "header": [],
+            "url": "{{baseUrl}}/api/sync/mikrotiks/{{deviceId}}",
+            "description": "پارامتر مسیر deviceId اجباری است. بازیابی و همگام‌سازی کامل کاربران فعال پایگاه‌داده و بسته‌های معتبر روی دستگاه مقصد. کاربران و نگاشت‌های موجود به‌روزرسانی شده و وضعیت زنده ذخیره می‌شود."
+          }
+        },
+        {
+          "name": "Get Sync Status",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": "{{baseUrl}}/api/sync/status?device_id={{deviceId}}&limit=20",
+            "description": "دریافت وضعیت عملیات همگام‌سازی (جاری، آخرین اجرا و تاریخچه). پارامترهای query اختیاری: device_id و limit (پیش‌فرض 20، بین 1 تا 100)."
+          }
+        }
+      ]
+    },
+    {
+      "name": "Operation Logs",
+      "item": [
+        {
+          "name": "List Logs",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": "{{baseUrl}}/api/logs?action=charge.success&level=info&request_id={{requestId}}&limit=100&offset=0",
+            "description": "تمام query parameterها اختیاری‌اند: action، level (info، warning یا error)، request_id، limit (1 تا 500، پیش‌فرض 100) و offset (پیش‌فرض 0)."
           }
         }
       ]

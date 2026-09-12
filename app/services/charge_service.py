@@ -71,20 +71,13 @@ def _resolve_user(
 
 
 def _resolve_package(
-    db: Session,
-    device_id: int,
-    package_id: Optional[int],
-    package_code: Optional[str],
+    db: Session, package_id: Optional[int], package_code: Optional[str]
 ) -> InternetPackage:
     if package_id is not None:
         package = package_service.get_package(db, package_id)
     else:
-        package = package_service.get_package_by_code(db, device_id, package_code or "")
+        package = package_service.get_package_by_code(db, package_code or "")
 
-    if package.device_id != device_id:
-        raise HTTPException(
-            status_code=400, detail="Package does not belong to the given device"
-        )
     if not package.is_active:
         raise HTTPException(status_code=400, detail="Package is not active")
     return package
@@ -123,7 +116,7 @@ def create_charge(
 
     device = device_service.get_device(db, device_id)
     user = _resolve_user(db, user_id, bpms_user_id)
-    package = _resolve_package(db, device.id, package_id, package_code)
+    package = _resolve_package(db, package_id, package_code)
 
     if (
         transaction_id
@@ -168,6 +161,26 @@ def retry_charge(db: Session, request_id: str) -> ChargeRequest:
     return apply_charge(db, charge)
 
 
+def delete_charge(db: Session, request_id: str) -> None:
+    """Remove a charge record without changing live RouterOS access.
+
+    This is intentionally database-only. A removed successful charge is no
+    longer eligible for database-to-device restoration during synchronization.
+    """
+    charge = get_charge(db, request_id)
+    charge_id = charge.id
+    db.delete(charge)
+    db.commit()
+    log_operation(
+        db,
+        action="charge.delete",
+        entity_type="charge_request",
+        entity_id=charge_id,
+        request_id=request_id,
+        message="Charge record removed; RouterOS access was left unchanged",
+    )
+
+
 def apply_charge(db: Session, charge: ChargeRequest) -> ChargeRequest:
     """Apply a charge on the MikroTik device and record the outcome."""
     if charge.status == ChargeStatus.SUCCESS:
@@ -186,6 +199,9 @@ def apply_charge(db: Session, charge: ChargeRequest) -> ChargeRequest:
     client = device_service.get_client(device)
 
     try:
+        # Packages are global catalog entries. Materialize the required User
+        # Manager profile/limitation on this device only when it is used.
+        package_service.provision_package(client, package)
         result = client.assign_package(
             username=mapping.mikrotik_username,
             password=user.password or "",

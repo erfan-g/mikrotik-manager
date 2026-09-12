@@ -17,7 +17,9 @@ from __future__ import annotations
 import logging
 import time
 from contextlib import contextmanager
+from datetime import datetime, timezone
 from typing import Any, Callable, Iterable, TypeVar
+from zoneinfo import ZoneInfo
 
 from routeros_api import RouterOsApiPool
 from routeros_api import sentence as _ros_sentence
@@ -151,6 +153,9 @@ class UserManagerClient:
     def _sessions(self, api):
         return api.get_resource("/user-manager/session")
 
+    def _schedulers(self, api):
+        return api.get_resource("/system/scheduler")
+
     def _user_entry(self, api, username: str) -> tuple[Any, dict[str, str], str]:
         resource = self._users(api)
         found = resource.get(name=username)
@@ -257,7 +262,18 @@ class UserManagerClient:
         if data_limit_bytes:
             params["transfer-limit"] = str(int(data_limit_bytes))
         if rate_limit:
-            params["rate-limit"] = rate_limit
+            # User Manager v7 exposes separate receive/transmit fields rather
+            # than a single `rate-limit` property. The public API accepts the
+            # familiar `download/upload` form (for example, `10M/2M`).
+            rx_limit, separator, tx_limit = rate_limit.partition("/")
+            rx_limit = rx_limit.strip()
+            tx_limit = tx_limit.strip() if separator else rx_limit
+            if not rx_limit or not tx_limit:
+                raise MikrotikError(
+                    "Rate limit must use 'download/upload', for example '10M/2M'"
+                )
+            params["rate-limit-rx"] = rx_limit
+            params["rate-limit-tx"] = tx_limit
 
         existing = resource.get(name=limitation_name)
         if existing:
@@ -393,6 +409,64 @@ class UserManagerClient:
             resource.set(id=user_id, disabled="no")
 
         self._run(f"reset-usage:{username}", _fn)
+
+    def schedule_user_disable(self, username: str, valid_until: datetime | None) -> None:
+        """Disable a user and terminate sessions at an absolute expiry time.
+
+        User Manager's ``user-profile.end-time`` is read-only. This scheduler
+        preserves the expiry stored by a successful charge when a deleted user
+        or profile assignment is restored.
+        """
+        scheduler_name = f"um-expire-{username}"
+
+        def _fn(api) -> None:
+            scheduler = self._schedulers(api)
+            existing = scheduler.get(name=scheduler_name)
+            if valid_until is None:
+                for entry in existing:
+                    entry_id = self._resolve_id(entry)
+                    if entry_id:
+                        scheduler.remove(id=entry_id)
+                return
+
+            run_at = valid_until
+            try:
+                clock = api.get_resource("/system/clock").get()
+                timezone_name = clock[0].get("time-zone-name") if clock else None
+                if timezone_name:
+                    run_at = valid_until.replace(tzinfo=timezone.utc).astimezone(
+                        ZoneInfo(str(timezone_name))
+                    ).replace(tzinfo=None)
+            except Exception as exc:  # noqa: BLE001 - scheduler can use UTC as fallback
+                logger.warning(
+                    "Could not determine MikroTik timezone for %s; using UTC: %s",
+                    username,
+                    exc,
+                )
+
+            escaped_username = username.replace("\\", "\\\\").replace('"', '\\"')
+            escaped_scheduler_name = scheduler_name.replace("\\", "\\\\").replace(
+                '"', '\\"'
+            )
+            on_event = (
+                f'/user-manager/user set [find name="{escaped_username}"] disabled=yes; '
+                f'/user-manager/session remove [find user="{escaped_username}"]; '
+                f'/system scheduler remove [find name="{escaped_scheduler_name}"]'
+            )
+            schedule = {
+                "start-date": run_at.strftime("%b/%d/%Y").lower(),
+                "start-time": run_at.strftime("%H:%M:%S"),
+                "interval": "00:00:00",
+                "on-event": on_event,
+            }
+            if existing:
+                entry_id = self._resolve_id(existing[0])
+                if entry_id:
+                    scheduler.set(id=entry_id, **schedule)
+                    return
+            scheduler.add(name=scheduler_name, **schedule)
+
+        self._run(f"schedule-user-disable:{username}", _fn)
 
     def remove_user(self, username: str) -> None:
         """Remove the user and its profile assignments (packages are untouched)."""

@@ -6,11 +6,12 @@ from sqlalchemy.orm import Session
 from app.db.database import get_db
 from app.schemas.schemas import (
     DeviceHealth,
+    DeviceSnapshotResult,
     MikrotikDeviceCreate,
     MikrotikDeviceRead,
     MikrotikDeviceUpdate,
 )
-from app.services import device_service
+from app.services import device_service, usage_service
 
 router = APIRouter()
 
@@ -56,6 +57,12 @@ def delete_mikrotik(device_id: int, db: Session = Depends(get_db)):
     """Delete a MikroTik device configuration."""
     device_service.delete_device(db, device_id)
     return None
+
+
+@router.post("/{device_id}/snapshots", response_model=DeviceSnapshotResult)
+def capture_snapshots(device_id: int, db: Session = Depends(get_db)):
+    """Capture a usage snapshot for every known User Manager user on a device."""
+    return usage_service.capture_device_snapshots(db, device_id=device_id)
 
 
 @router.get("/{device_id}/health", response_model=DeviceHealth)
