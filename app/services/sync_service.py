@@ -5,6 +5,7 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Any, Optional
 
+from fastapi import HTTPException
 from sqlalchemy import or_
 from sqlalchemy.orm import Session
 
@@ -61,8 +62,10 @@ def sync_mikrotik_device(db: Session, *, device_id: int) -> dict[str, Any]:
         client = device_service.get_client(device)
         device_users = client.list_users()
     except MikrotikError as exc:
-        counters["errors"].append(f"Unable to list User Manager users: {exc}")
-        return _finish_job(db, job, device, counters)
+        err_msg = f"Cannot connect to MikroTik device '{device.name}': {exc}"
+        counters["errors"].append(err_msg)
+        _finish_job(db, job, device, counters)
+        raise HTTPException(status_code=502, detail=err_msg)
 
     device_users_by_username: dict[str, dict[str, Any]] = {
         str(entry["name"]): entry

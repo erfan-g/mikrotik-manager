@@ -25,8 +25,32 @@
     {
       "key": "requestId",
       "value": "charge-2026-0001"
+    },
+    {
+      "key": "apiKey",
+      "value": "dev-secret-key-change-me"
     }
   ],
+  "auth": {
+    "type": "apikey",
+    "apikey": [
+      {
+        "key": "key",
+        "value": "X-API-Key",
+        "type": "string"
+      },
+      {
+        "key": "value",
+        "value": "{{apiKey}}",
+        "type": "string"
+      },
+      {
+        "key": "where",
+        "value": "header",
+        "type": "string"
+      }
+    ]
+  },
   "item": [
     {
       "name": "System",
@@ -34,6 +58,9 @@
         {
           "name": "Health",
           "request": {
+            "auth": {
+              "type": "noauth"
+            },
             "method": "GET",
             "header": [],
             "url": "{{baseUrl}}/health",

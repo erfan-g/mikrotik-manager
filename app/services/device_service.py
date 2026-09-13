@@ -83,6 +83,19 @@ def update_device(db: Session, device_id: int, updates: dict[str, Any]) -> Mikro
     if not updates:
         raise HTTPException(status_code=400, detail="No changes provided")
 
+    conn_keys = {"host", "api_port", "username", "password", "use_ssl"}
+    if conn_keys.intersection(updates.keys()):
+        health = check_connectivity(
+            host=updates.get("host", device.host),
+            port=updates.get("api_port", device.api_port),
+            username=updates.get("username", device.username),
+            password=updates.get("password", device.password),
+            use_ssl=updates.get("use_ssl", device.use_ssl),
+        )
+        device.last_status = health.get("status")
+        device.last_identity = health.get("identity")
+        device.last_checked_at = datetime.utcnow()
+
     for field, value in updates.items():
         setattr(device, field, value)
 
@@ -123,7 +136,7 @@ def check_connectivity(
     try:
         return client.check_health()
     except MikrotikError as exc:
-        raise HTTPException(status_code=502, detail=f"Unable to connect: {exc}")
+        raise HTTPException(status_code=502, detail=f"Cannot connect to MikroTik: {exc}")
 
 
 def get_device_health(db: Session, device_id: int) -> dict[str, Any]:

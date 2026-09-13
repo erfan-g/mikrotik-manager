@@ -50,5 +50,24 @@ class Settings(BaseModel):
         default_factory=lambda: float(_env("MIKROTIK_RETRY_BASE_DELAY", "0.5"))
     )
 
+    # API Authentication
+    auth_enabled: bool = Field(
+        default_factory=lambda: _env("AUTH_ENABLED", "true").lower() in ("true", "1", "yes")
+    )
+    api_key: str = Field(default_factory=lambda: _env("API_KEY", "dev-secret-key-change-me"))
+    api_keys: str = Field(default_factory=lambda: _env("API_KEYS", ""))
+
+    def get_valid_api_keys(self) -> list[str]:
+        """Return non-empty configured API keys for authentication."""
+        keys: set[str] = set()
+        if self.api_key and self.api_key.strip():
+            keys.add(self.api_key.strip())
+        if self.api_keys and self.api_keys.strip():
+            for k in self.api_keys.split(","):
+                k_clean = k.strip()
+                if k_clean:
+                    keys.add(k_clean)
+        return list(keys)
+
 
 settings = Settings()

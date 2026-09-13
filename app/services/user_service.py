@@ -86,11 +86,20 @@ def update_user(db: Session, user_id: int, updates: dict[str, Any]) -> BpmsUser:
         raise HTTPException(status_code=400, detail="No changes provided")
 
     user = get_user(db, user_id)
+
+    # If password is being updated, propagate to mapped devices first
+    if "password" in updates:
+        new_password = updates.pop("password")
+        update_password(db, user_id, new_password)
+        user = get_user(db, user_id)
+
     for field, value in updates.items():
         setattr(user, field, value)
-    db.add(user)
-    db.commit()
-    db.refresh(user)
+
+    if updates:
+        db.add(user)
+        db.commit()
+        db.refresh(user)
     return user
 
 
@@ -109,10 +118,14 @@ def delete_user(db: Session, user_id: int, remove_on_devices: bool = True) -> No
                 log_operation(
                     db,
                     action="user.delete",
-                    level=LogLevel.WARNING,
+                    level=LogLevel.ERROR,
                     entity_type="bpms_user",
                     entity_id=user.id,
                     message=f"Failed to remove user on device {device.name}: {exc}",
+                )
+                raise HTTPException(
+                    status_code=502,
+                    detail=f"Cannot connect to MikroTik device '{device.name}': {exc}",
                 )
 
     db.delete(user)
@@ -129,11 +142,9 @@ def delete_user(db: Session, user_id: int, remove_on_devices: bool = True) -> No
 def update_password(db: Session, user_id: int, new_password: str) -> BpmsUser:
     """Change the user's password locally and on every mapped device."""
     user = get_user(db, user_id)
-    user.password = new_password
-    db.add(user)
-    db.commit()
-    db.refresh(user)
 
+    # If the user has mapped devices, update each device first.
+    # If any device fails, do NOT update the password in the database!
     for mapping in user.mappings:
         device = db.get(MikrotikDevice, mapping.device_id)
         if not device:
@@ -145,12 +156,29 @@ def update_password(db: Session, user_id: int, new_password: str) -> BpmsUser:
             log_operation(
                 db,
                 action="user.password",
-                level=LogLevel.WARNING,
+                level=LogLevel.ERROR,
                 entity_type="bpms_user",
                 entity_id=user.id,
                 message=f"Password update failed on device {device.name}: {exc}",
             )
+            raise HTTPException(
+                status_code=502,
+                detail=f"Cannot connect to MikroTik device '{device.name}': {exc}",
+            )
 
+    user.password = new_password
+    db.add(user)
+    db.commit()
+    db.refresh(user)
+
+    log_operation(
+        db,
+        action="user.password",
+        level=LogLevel.INFO,
+        entity_type="bpms_user",
+        entity_id=user.id,
+        message=f"Password updated for {user.username}",
+    )
     return user
 
 
@@ -219,6 +247,21 @@ def sync_users_to_device(
     device = device_service.get_device(db, device_id)
     client = device_service.get_client(device)
 
+    # First verify device connectivity
+    try:
+        device_service.check_connectivity(
+            host=device.host,
+            port=device.api_port,
+            username=device.username,
+            password=device.password,
+            use_ssl=device.use_ssl,
+        )
+    except HTTPException as exc:
+        raise HTTPException(
+            status_code=502,
+            detail=f"Cannot connect to MikroTik device '{device.name}': {exc.detail}",
+        )
+
     query = db.query(BpmsUser).filter(BpmsUser.is_active.is_(True))
     if user_ids:
         query = query.filter(BpmsUser.id.in_(user_ids))
@@ -252,6 +295,13 @@ def sync_users_to_device(
         except MikrotikError as exc:
             failed += 1
             errors.append(f"{user.username}: {exc}")
+
+    if users and failed == len(users):
+        db.rollback()
+        raise HTTPException(
+            status_code=502,
+            detail=f"Cannot connect to MikroTik device '{device.name}': {'; '.join(errors)}",
+        )
 
     db.commit()
 

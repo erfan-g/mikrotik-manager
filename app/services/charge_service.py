@@ -209,8 +209,9 @@ def apply_charge(db: Session, charge: ChargeRequest) -> ChargeRequest:
             shared_users=package.shared_users,
         )
     except MikrotikError as exc:
+        err_msg = f"Cannot connect to MikroTik device '{device.name}': {exc}"
         charge.status = ChargeStatus.FAILED
-        charge.last_error = str(exc)
+        charge.last_error = err_msg
         db.add(charge)
         db.commit()
         db.refresh(charge)
@@ -221,7 +222,7 @@ def apply_charge(db: Session, charge: ChargeRequest) -> ChargeRequest:
             entity_type="charge_request",
             entity_id=charge.id,
             request_id=charge.request_id,
-            message=str(exc),
+            message=err_msg,
             payload={"attempts": charge.attempts},
         )
         return charge

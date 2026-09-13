@@ -2,7 +2,7 @@
 
 from typing import Optional
 
-from fastapi import APIRouter, Depends, Path, Query
+from fastapi import APIRouter, Depends, HTTPException, Path, Query
 from sqlalchemy.orm import Session
 
 from app.db.database import get_db
@@ -30,7 +30,7 @@ router = APIRouter()
 )
 def charge(payload: ChargeCreate, db: Session = Depends(get_db)):
     """Apply an internet package to a user."""
-    return charge_service.create_charge(
+    result = charge_service.create_charge(
         db,
         request_id=payload.request_id,
         transaction_id=payload.transaction_id,
@@ -41,6 +41,12 @@ def charge(payload: ChargeCreate, db: Session = Depends(get_db)):
         package_code=payload.package_code,
         source=payload.source,
     )
+    if result.status == ChargeStatus.FAILED:
+        raise HTTPException(
+            status_code=502,
+            detail=result.last_error or "Cannot connect to MikroTik device",
+        )
+    return result
 
 
 @router.get(
@@ -93,7 +99,13 @@ def retry_charge(
     db: Session = Depends(get_db),
 ):
     """Retry a pending or failed charge request."""
-    return charge_service.retry_charge(db, request_id)
+    result = charge_service.retry_charge(db, request_id)
+    if result.status == ChargeStatus.FAILED:
+        raise HTTPException(
+            status_code=502,
+            detail=result.last_error or "Cannot connect to MikroTik device",
+        )
+    return result
 
 
 @router.delete(

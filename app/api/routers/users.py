@@ -281,7 +281,7 @@ def _client_and_username(db: Session, user_id: int, device_id: int):
     device = device_service.get_device(db, device_id)
     mapping = user_service.get_mapping(db, user.id, device.id)
     username = mapping.mikrotik_username if mapping else user.username
-    return device_service.get_client(device), username
+    return device, device_service.get_client(device), username
 
 
 @router.get(
@@ -301,11 +301,14 @@ def list_sessions(
     db: Session = Depends(get_db),
 ):
     """List User Manager sessions of a user."""
-    client, username = _client_and_username(db, user_id, device_id)
+    device, client, username = _client_and_username(db, user_id, device_id)
     try:
         return client.list_sessions(username, active_only=active)
     except MikrotikError as exc:
-        raise HTTPException(status_code=502, detail=str(exc))
+        raise HTTPException(
+            status_code=502,
+            detail=f"Cannot connect to MikroTik device '{device.name}': {exc}",
+        )
 
 
 @router.delete(
@@ -319,11 +322,14 @@ def terminate_sessions(
     db: Session = Depends(get_db),
 ):
     """Terminate all active sessions of a user."""
-    client, username = _client_and_username(db, user_id, device_id)
+    device, client, username = _client_and_username(db, user_id, device_id)
     try:
         return {"username": username, "terminated": client.terminate_sessions(username)}
     except MikrotikError as exc:
-        raise HTTPException(status_code=502, detail=str(exc))
+        raise HTTPException(
+            status_code=502,
+            detail=f"Cannot connect to MikroTik device '{device.name}': {exc}",
+        )
 
 
 @router.post(
@@ -337,11 +343,14 @@ def enable_user(
     db: Session = Depends(get_db),
 ):
     """Enable the user on the device."""
-    client, username = _client_and_username(db, user_id, device_id)
+    device, client, username = _client_and_username(db, user_id, device_id)
     try:
         client.enable_user(username)
     except MikrotikError as exc:
-        raise HTTPException(status_code=502, detail=str(exc))
+        raise HTTPException(
+            status_code=502,
+            detail=f"Cannot connect to MikroTik device '{device.name}': {exc}",
+        )
     return {"username": username, "enabled": True}
 
 
@@ -356,11 +365,14 @@ def disable_user(
     db: Session = Depends(get_db),
 ):
     """Disable the user on the device and drop active sessions."""
-    client, username = _client_and_username(db, user_id, device_id)
+    device, client, username = _client_and_username(db, user_id, device_id)
     try:
         client.disable_user(username)
     except MikrotikError as exc:
-        raise HTTPException(status_code=502, detail=str(exc))
+        raise HTTPException(
+            status_code=502,
+            detail=f"Cannot connect to MikroTik device '{device.name}': {exc}",
+        )
     return {"username": username, "enabled": False}
 
 
@@ -375,11 +387,14 @@ def reset_usage(
     db: Session = Depends(get_db),
 ):
     """Reset accounting counters of the user."""
-    client, username = _client_and_username(db, user_id, device_id)
+    device, client, username = _client_and_username(db, user_id, device_id)
     try:
         client.reset_usage(username)
     except MikrotikError as exc:
-        raise HTTPException(status_code=502, detail=str(exc))
+        raise HTTPException(
+            status_code=502,
+            detail=f"Cannot connect to MikroTik device '{device.name}': {exc}",
+        )
     return {"username": username, "reset": True}
 
 
@@ -395,9 +410,12 @@ def update_shared_users(
     db: Session = Depends(get_db),
 ):
     """Set the maximum number of simultaneous sessions for the user."""
-    client, username = _client_and_username(db, user_id, device_id)
+    device, client, username = _client_and_username(db, user_id, device_id)
     try:
         client.set_shared_users(username, payload.shared_users)
     except MikrotikError as exc:
-        raise HTTPException(status_code=502, detail=str(exc))
+        raise HTTPException(
+            status_code=502,
+            detail=f"Cannot connect to MikroTik device '{device.name}': {exc}",
+        )
     return {"username": username, "shared_users": payload.shared_users}

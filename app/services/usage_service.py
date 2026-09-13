@@ -47,7 +47,10 @@ def refresh_user_status(
             entity_id=user.id,
             message=str(exc),
         )
-        raise HTTPException(status_code=502, detail=f"Failed to read device: {exc}")
+        raise HTTPException(
+            status_code=502,
+            detail=f"Cannot connect to MikroTik device '{device.name}': {exc}",
+        )
 
     expected_package: Optional[InternetPackage] = None
     if mapping and mapping.current_package_id:
@@ -123,7 +126,10 @@ def capture_device_snapshots(db: Session, *, device_id: int) -> dict[str, Any]:
     try:
         device_users = client.list_users()
     except MikrotikError as exc:
-        raise HTTPException(status_code=502, detail=f"Failed to read device: {exc}")
+        raise HTTPException(
+            status_code=502,
+            detail=f"Cannot connect to MikroTik device '{device.name}': {exc}",
+        )
 
     mappings = (
         db.query(MikrotikUserMapping)

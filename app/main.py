@@ -1,8 +1,9 @@
 import logging
 
-from fastapi import FastAPI
+from fastapi import Depends, FastAPI
 
 from app.api.routers import main_router
+from app.core.security import verify_api_key
 from app.core.settings import settings
 from app.db.database import engine
 from app.models import models
@@ -81,6 +82,7 @@ API_DESCRIPTION = """
 1. تمام بدنه‌های `POST`، `PUT` و `PATCH` در قالب `application/json` ارسال می‌شوند.
 2. در درخواست‌های ویرایش (`PUT` و `PATCH`) حداقل یک فیلد باید ارسال شود.
 3. در شارژ اینترنت، از هر جفت شناسه (`user_id` یا `bpms_user_id`) و (`package_id` یا `package_code`) فقط یکی را ارسال کنید.
+4. **احراز هویت (Authentication):** تمام مسیرهای `/api/*` محافظت‌شده بوده و نیازمند کلید معتبر در هدر `X-API-Key` یا `Authorization: Bearer <key>` هستند. اندپوینت `/health` جهت پایش سلامت عمومی است.
 """
 
 
@@ -109,7 +111,11 @@ def create_app() -> FastAPI:
     def health() -> dict[str, str]:
         return {"status": "ok", "app": settings.app_name}
 
-    app.include_router(main_router, prefix="/api")
+    app.include_router(
+        main_router,
+        prefix="/api",
+        dependencies=[Depends(verify_api_key)],
+    )
     return app
 
 
