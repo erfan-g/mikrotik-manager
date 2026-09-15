@@ -145,12 +145,21 @@
           }
         },
         {
-          "name": "Capture Device Snapshots",
+          "name": "Refresh Device Users & Snapshots",
           "request": {
             "method": "POST",
             "header": [],
             "url": "{{baseUrl}}/api/mikrotiks/{{deviceId}}/snapshots",
-            "description": "پارامتر مسیر deviceId اجباری است. وضعیت مصرف تمام کاربران موجود روی دستگاه را خوانده و snapshot ثبت می‌کند."
+            "description": "پارامتر مسیر deviceId اجباری است. خواندن زنده وضعیت تمام کاربران این دستگاه از روی MikroTik، به‌روزرسانی نگاشت‌ها و کشف مغایرت‌ها، ثبت snapshotهای جدید، و بازگرداندن آرایه‌ای از وضعیت کامل مصرف تمام کاربران دستگاه (مشابه /api/users/{id}/refresh برای تمام کاربران)."
+          }
+        },
+        {
+          "name": "Get Device Users Status",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": "{{baseUrl}}/api/mikrotiks/{{deviceId}}/snapshots?refresh=false",
+            "description": "پارامتر مسیر deviceId اجباری است. دریافت آخرین وضعیت و snapshotهای کش‌شده کاربران دستگاه بدون ارسال ترافیک به روتر. با تغییر refresh به true استعلام زنده انجام می‌شود."
           }
         }
       ]

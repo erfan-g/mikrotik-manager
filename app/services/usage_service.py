@@ -119,8 +119,12 @@ def refresh_user_status(
     }
 
 
-def capture_device_snapshots(db: Session, *, device_id: int) -> dict[str, Any]:
-    """Capture live usage snapshots for every known user on one device."""
+def capture_device_snapshots(db: Session, *, device_id: int) -> list[dict[str, Any]]:
+    """Refresh live status and capture snapshots for every user on one device.
+
+    Operates identically to refresh_user_status, but executed across all users
+    mapped to or discovered on this device. Returns a list of InternetStatusRead dicts.
+    """
     device = device_service.get_device(db, device_id)
     client = device_service.get_client(device)
     try:
@@ -131,6 +135,7 @@ def capture_device_snapshots(db: Session, *, device_id: int) -> dict[str, Any]:
             detail=f"Cannot connect to MikroTik device '{device.name}': {exc}",
         )
 
+    # 1. Fetch existing mappings for this device
     mappings = (
         db.query(MikrotikUserMapping)
         .filter(MikrotikUserMapping.device_id == device.id)
@@ -141,37 +146,96 @@ def capture_device_snapshots(db: Session, *, device_id: int) -> dict[str, Any]:
         user.username: user
         for user in db.query(BpmsUser).filter(BpmsUser.is_active.is_(True)).all()
     }
-    counters: dict[str, Any] = {
-        "device_id": device.id,
-        "users_found_on_device": 0,
-        "snapshots_created": 0,
-        "untracked_on_device": 0,
-        "errors": [],
-    }
 
+    # 2. Check if any untracked users on the device match active BPMS users
     for entry in device_users:
         name = entry.get("name")
-        if name is None:
+        if not name:
             continue
         username = str(name)
-        counters["users_found_on_device"] += 1
-        mapping = mappings_by_username.get(username)
-        user = mapping.user if mapping else users_by_username.get(username)
-        if user is None:
-            counters["untracked_on_device"] += 1
-            continue
-        if mapping is None:
-            mapping = user_service.get_or_create_mapping(
-                db, user=user, device=device, mikrotik_username=username, commit=False
-            )
-            mappings_by_username[username] = mapping
-        try:
-            refresh_user_status(db, user_id=user.id, device_id=device.id)
-            counters["snapshots_created"] += 1
-        except HTTPException as exc:
-            counters["errors"].append(f"{username}: {exc.detail}")
+        if username not in mappings_by_username:
+            user = users_by_username.get(username)
+            if user:
+                mapping = user_service.get_or_create_mapping(
+                    db, user=user, device=device, mikrotik_username=username, commit=False
+                )
+                mappings_by_username[username] = mapping
 
-    return counters
+    db.commit()
+
+    # 3. Re-fetch all mappings for this device and refresh live status for each user
+    all_mappings = (
+        db.query(MikrotikUserMapping)
+        .filter(MikrotikUserMapping.device_id == device.id)
+        .all()
+    )
+
+    results: list[dict[str, Any]] = []
+    for mapping in all_mappings:
+        user_status = refresh_user_status(
+            db,
+            user_id=mapping.user_id,
+            device_id=device.id,
+            store_snapshot=True,
+        )
+        results.append(user_status)
+
+    return results
+
+
+def get_device_users_status(
+    db: Session, *, device_id: int, refresh: bool = False
+) -> list[dict[str, Any]]:
+    """Return current status of all users on a device.
+
+    If refresh is True, triggers live refresh from the router.
+    If refresh is False, returns the latest cached snapshot for each user.
+    """
+    if refresh:
+        return capture_device_snapshots(db, device_id=device_id)
+
+    device = device_service.get_device(db, device_id)
+    mappings = (
+        db.query(MikrotikUserMapping)
+        .filter(MikrotikUserMapping.device_id == device.id)
+        .all()
+    )
+
+    results: list[dict[str, Any]] = []
+    for mapping in mappings:
+        user = mapping.user
+        if not user:
+            continue
+        snapshot = latest_snapshot(db, user_id=user.id, device_id=device.id)
+        if snapshot:
+            package = mapping.current_package
+            results.append({
+                "user_id": user.id,
+                "device_id": device.id,
+                "username": mapping.mikrotik_username or user.username,
+                "exists_on_device": mapping.status != MappingStatus.MISSING_ON_DEVICE,
+                "disabled": snapshot.disabled,
+                "profile": snapshot.profile_name,
+                "package_id": package.id if package else None,
+                "package_code": package.code if package else None,
+                "limit_bytes": snapshot.limit_bytes,
+                "consumed_bytes": snapshot.consumed_bytes,
+                "remaining_bytes": snapshot.remaining_bytes,
+                "active_sessions": 0,
+                "valid_until": snapshot.valid_until,
+                "has_conflict": snapshot.has_conflict,
+                "conflict_detail": snapshot.conflict_detail,
+                "captured_at": snapshot.captured_at,
+            })
+        else:
+            # If no cached snapshot exists yet, fetch live
+            results.append(
+                refresh_user_status(
+                    db, user_id=user.id, device_id=device.id, store_snapshot=True
+                )
+            )
+
+    return results
 
 
 def _with_usage_offset(state: dict[str, Any], usage_offset_bytes: int) -> dict[str, Any]:

@@ -1,12 +1,13 @@
 """MikroTik device endpoints (`/api/mikrotiks`)."""
 
-from fastapi import APIRouter, Depends, Path
+from fastapi import APIRouter, Depends, Path, Query
 from sqlalchemy.orm import Session
 
 from app.db.database import get_db
 from app.schemas.schemas import (
     DeviceHealth,
     DeviceSnapshotResult,
+    InternetStatusRead,
     MikrotikDeviceCreate,
     MikrotikDeviceRead,
     MikrotikDeviceUpdate,
@@ -104,19 +105,43 @@ def delete_mikrotik(
 
 @router.post(
     "/{device_id}/snapshots",
-    response_model=DeviceSnapshotResult,
-    summary="ثبت snapshot مصرف تمام کاربران دستگاه | Capture Device Snapshots",
+    response_model=list[InternetStatusRead],
+    summary="خواندن زنده وضعیت و ثبت snapshot تمام کاربران دستگاه | Refresh Device Users & Snapshots",
     description=(
-        "استعلام وضعیت مصرف تمام کاربران فعال موجود در User Manager این دستگاه و "
-        "ذخیره کردن آخرین حجم مصرفی و وضعیت در جدول usage_snapshots."
+        "خواندن زنده وضعیت تمام کاربران این دستگاه از روی MikroTik User Manager v7، "
+        "به‌روزرسانی وضعیت نگاشت‌ها، کشف مغایرت‌ها (`conflict`)، ثبت snapshotهای جدید "
+        "و بازگرداندن وضعیت کامل مصرف و سهمیه همه کاربران دستگاه (دقیقاً مشابه `/api/users/{id}/refresh` ولی برای تمام کاربران)."
     ),
 )
 def capture_snapshots(
     device_id: int = Path(..., description="شناسه عددی دستگاه", examples=[1]),
     db: Session = Depends(get_db),
 ):
-    """Capture a usage snapshot for every known User Manager user on a device."""
+    """Refresh live status and capture usage snapshots for all users on a device."""
     return usage_service.capture_device_snapshots(db, device_id=device_id)
+
+
+@router.get(
+    "/{device_id}/snapshots",
+    response_model=list[InternetStatusRead],
+    summary="مشاهده وضعیت و snapshotهای کاربران دستگاه | Get Device Users Status",
+    description=(
+        "دریافت وضعیت مصرف، سهمیه و مغایرت‌های تمام کاربران این دستگاه.\n\n"
+        "- `refresh` (اختیاری، پیش‌فرض false): اگر false باشد آخرین snapshot کش‌شده هر کاربر بازگردانده می‌شود؛ "
+        "اگر true باشد وضعیت مجدداً به صورت زنده از روتر استعلام و به‌روزرسانی می‌شود."
+    ),
+)
+def get_device_snapshots(
+    device_id: int = Path(..., description="شناسه عددی دستگاه", examples=[1]),
+    refresh: bool = Query(
+        default=False,
+        description="استعلام زنده از روتر به جای استفاده از آخرین snapshotهای کش‌شده",
+        examples=[False],
+    ),
+    db: Session = Depends(get_db),
+):
+    """Return current quota and consumption for all users on a device."""
+    return usage_service.get_device_users_status(db, device_id=device_id, refresh=refresh)
 
 
 @router.get(
