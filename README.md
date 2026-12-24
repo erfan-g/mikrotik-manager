@@ -1,207 +1,215 @@
-# سرویس مدیریت اینترنت MikroTik
+# MikroTik Internet Management Service
 
-این پروژه یک API مبتنی بر FastAPI برای مدیریت کاربران اینترنت در **MikroTik RouterOS v7 User Manager** است. سرویس، دستگاه‌های MikroTik، بسته‌های اینترنت، کاربران، تخصیص بسته و وضعیت مصرف اینترنت را در یک پایگاه‌دادهٔ محلی مدیریت می‌کند و وضعیت واقعی را از خود MikroTik می‌خواند.
+A FastAPI-based backend service for managing internet users in **MikroTik RouterOS v7 User Manager**. It manages MikroTik devices, a global catalog of internet packages, users, package assignments, and usage history in PostgreSQL while reading live user state directly from MikroTik routers.
 
-این سرویس در آینده می‌تواند به یک سامانهٔ بیرونی مانند BPMS متصل شود، اما در وضعیت فعلی API به‌صورت مستقل قابل استفاده است.
+This service is designed to integrate with external enterprise systems such as **BPMS**, portals, or CRMs, and can also be operated standalone via its REST API.
 
-## قابلیت‌ها
+## Features
 
-- ثبت و مدیریت چند دستگاه MikroTik
-- بررسی اتصال دستگاه و در دسترس بودن User Manager
-- تعریف یک کاتالوگ سراسری از بسته‌های اینترنتی
-- ساخت یا به‌روزرسانی خودکار Profile و Limitation هر بسته روی دستگاه هدف، هنگام شارژ یا عملیات بازیابی
-- مدیریت کاربران محلی و نگاشت آن‌ها به کاربران User Manager روی هر دستگاه
-- اعمال بسته روی کاربر با درخواست‌های idempotent
-- تغییر گذرواژه، فعال/غیرفعال‌کردن کاربر، حذف نشست‌ها و بازنشانی مصرف
-- مشاهدهٔ سهمیه، مصرف، حجم باقی‌مانده و نشست‌های کاربر
-- ذخیرهٔ snapshot از وضعیت مصرف و تشخیص تغییرات دستی روی دستگاه
-- ثبت لاگ عملیاتی و خطاها در پایگاه‌داده
+- Register and manage multiple MikroTik devices
+- Check device connectivity and RouterOS v7 User Manager availability
+- Define a global catalog of internet packages independent of specific routers
+- Lazily provision or update User Manager `Profile` and `Limitation` objects on the target device during charging or reconciliation
+- Manage local users and map them to User Manager accounts per device
+- Apply internet packages using idempotent charge requests (`request_id`)
+- Change passwords, enable/disable accounts, terminate active sessions, update simultaneous session limits, and reset usage counters
+- Query quota, usage, remaining volume, and active/historical sessions
+- Store usage snapshots, detect manual router modifications during live refresh/snapshot reads, and resolve conflicts via Sync
+- Recover users and active packages onto a reset or replacement router (Disaster Recovery & Reconciliation)
+- Record structured operational and error logs in PostgreSQL
+- Protect all `/api/*` endpoints with timing-safe API Key authentication (`X-API-Key` or `Authorization: Bearer`)
 
-## معماری
+## Architecture
 
 ```text
-Client / Dashboard
+Client / BPMS / Dashboard
        │
        ▼
-FastAPI API
+FastAPI API (API Key Auth)
        │
        ├── PostgreSQL
-       │     ├── کاربران و نگاشت‌ها
-       │     ├── بسته‌ها و درخواست‌های شارژ
-       │     ├── snapshot مصرف
-       │     └── لاگ عملیات
+       │     ├── Devices & global packages
+       │     ├── Users & device mappings
+       │     ├── Charge requests
+       │     ├── Usage snapshots
+       │     └── Sync jobs & operation logs
        │
        └── MikroTik RouterOS v7
              └── User Manager
 ```
 
-کد برنامه به‌صورت لایه‌ای سازمان‌دهی شده است:
+The codebase follows a layered structure:
 
-| مسیر | مسئولیت |
+| Path | Responsibility |
 | --- | --- |
-| `app/api/routers/` | تعریف endpointهای HTTP و اعتبارسنجی ورودی‌ها |
-| `app/services/` | منطق کسب‌وکار، تراکنش‌ها و ارتباط با MikroTik |
-| `app/services/mikrotik_client.py` | ارتباط با RouterOS API و User Manager |
-| `app/models/models.py` | مدل‌های SQLAlchemy و ساختار جداول |
-| `app/schemas/schemas.py` | مدل‌های Pydantic برای درخواست و پاسخ API |
-| `app/core/security.py` | احراز هویت API Key، محافظت در برابر Timing Attacks و اعتبارسنجی هدرها |
-| `app/core/settings.py` | خواندن تنظیمات از فایل محیطی |
+| `app/api/routers/` | HTTP endpoint definitions and request validation |
+| `app/services/` | Business logic, database transactions, and MikroTik orchestration |
+| `app/services/mikrotik_client.py` | RouterOS API and User Manager v7 client |
+| `app/models/models.py` | SQLAlchemy ORM models and table definitions |
+| `app/schemas/schemas.py` | Pydantic request and response schemas |
+| `app/core/security.py` | API Key authentication, header parsing, and timing-safe validation |
+| `app/core/settings.py` | Environment variable configuration loading |
 
-## مدل بسته‌های اینترنت
+## Internet Package Model
 
-بسته‌ها به‌صورت یک **کاتالوگ سرویس** تعریف می‌شوند. برای هر بسته، یک User Manager Profile و در صورت نیاز یک Limitation در MikroTik ساخته می‌شود.
+Packages are managed as a **global service catalog**. Each package maps to a User Manager `Profile` and, when data or speed limits are configured, a `Limitation`.
 
-بنابراین هنگام شارژ کاربر، برنامه Profile موجود را به کاربر تخصیص می‌دهد و برای هر خرید، Profile یا Limitation جدیدی روی روتر ایجاد نمی‌کند.
+When a user is charged, the service ensures the package's `Profile`/`Limitation` exists on the target router and assigns that profile to the user, rather than creating a new profile per purchase.
 
-هر بسته می‌تواند شامل موارد زیر باشد:
+A package definition can include:
 
-- کد و نام بسته
-- حجم مجاز (`data_limit_gb`)
-- مدت اعتبار به روز (`validity_days`)
-- محدودیت سرعت RouterOS (`rate_limit`)
-- تعداد نشست هم‌زمان مجاز (`shared_users`)
-- Profile و Limitation متناظر در User Manager
+- Unique business `code` and display `name`
+- Data quota in gigabytes (`data_limit_gb`)
+- Validity duration in days (`validity_days`)
+- RouterOS speed limit (`rate_limit`, formatted as `rx/tx`, e.g., `10M/2M`)
+- Maximum simultaneous sessions (`shared_users`)
+- Custom User Manager `profile_name` and `limitation_name`
 
-## پایداری درخواست شارژ
+## Idempotent Charging
 
-Endpoint شارژ از `request_id` به‌عنوان کلید یکتای درخواست استفاده می‌کند. در نتیجه اگر یک درخواست با همان شناسه دوباره ارسال شود، بسته دوبار روی کاربر اعمال نمی‌شود و نتیجهٔ درخواست قبلی برگردانده خواهد شد.
+The charge endpoint uses `request_id` as a unique idempotency key. Re-submitting the same `request_id` will never apply a package twice:
 
-وضعیت یک درخواست شارژ می‌تواند یکی از مقادیر زیر باشد:
+- If a prior request succeeded (or is in progress), the existing record is returned.
+- If a prior request failed, it is re-attempted on the existing record rather than creating a duplicate.
+- If the target MikroTik router is unreachable, the charge is recorded as `failed` and the endpoint returns HTTP `502 Bad Gateway`.
 
-- `pending` — ثبت شده و در انتظار اجرا
-- `in_progress` — در حال اعمال روی دستگاه
-- `success` — با موفقیت اعمال شده
-- `failed` — ناموفق؛ قابل تلاش مجدد
+Possible charge statuses:
 
-## وضعیت مصرف و منبع حقیقت
+- `pending` — Registered and waiting to be applied
+- `in_progress` — Currently being applied on the router
+- `success` — Successfully applied on the router
+- `failed` — Failed to apply; eligible for retry
 
-MikroTik منبع حقیقت برای وضعیت زندهٔ کاربر است. اطلاعات محلی برای نگهداری نگاشت‌ها، تاریخچه و snapshotها استفاده می‌شوند.
+## Usage Status & Source of Truth
 
-هنگام خواندن وضعیت کاربر، سرویس موارد زیر را از User Manager بررسی می‌کند:
+MikroTik is the source of truth for a user's live access state. The local PostgreSQL database stores mappings, charge history, and point-in-time snapshots.
 
-- وجود یا عدم وجود کاربر روی دستگاه
-- فعال یا غیرفعال بودن حساب
-- Profile تخصیص‌داده‌شده
-- حجم مجاز، مصرف‌شده و باقی‌مانده
-- تعداد نشست‌های فعال
+When refreshing live user status from User Manager, the service inspects:
 
-اگر Profile یا سهمیهٔ واقعی دستگاه با بستهٔ ثبت‌شده در پایگاه‌داده مطابقت نداشته باشد، وضعیت در زمان استعلام به‌عنوان conflict ثبت می‌شود تا تغییرات دستی روی دستگاه مشخص گردد. این مغایرت‌ها با اجرای فرآیند Sync قابل اصلاح خودکار هستند.
+- Whether the user exists on the device
+- Account enabled/disabled state
+- Assigned User Manager profile
+- Quota limit, consumed bytes, and remaining bytes
+- Active session count
 
-## API
+If the router's live profile or quota differs from the expected package recorded in PostgreSQL, the mismatch is flagged as a `conflict` on the snapshot and logged. Conflicts can be corrected by running the device Sync endpoint.
 
-مستندات تعاملی FastAPI پس از اجرای برنامه در مسیرهای زیر در دسترس هستند:
+## API Overview
+
+Interactive API documentation is available once the server is running:
 
 - Swagger UI: [`/docs`](http://localhost:8000/docs)
+- ReDoc: [`/redoc`](http://localhost:8000/redoc)
 
-### احراز هویت و امنیت (Authentication & Security)
+### Authentication & Security
 
-برای ارتباط ایمن با سامانه‌های سازمانی (BPMS، اتوماسیون اداری، پورتال‌ها و اسکریپت‌ها) از **API Key** در هدر درخواست استفاده می‌شود:
+All endpoints under `/api/*` are protected by **API Key** authentication designed for server-to-server integration (BPMS, portals, scripts, and automation tools):
 
-- **هدرهای مجاز:** ارسال کلید از طریق هر یک از دو هدر زیر پشتیبانی می‌شود:
+- **Accepted Headers:** Pass a valid key using either header:
   - `X-API-Key: <your-api-key>`
   - `Authorization: Bearer <your-api-key>`
-- **امنیت بالا و مقایسه در زمان ثابت:** بررسی کلید با `secrets.compare_digest` انجام می‌شود تا از حملات تحلیل زمانی (Timing Attacks) جلوگیری شود.
-- **تفکیک مسیرها:**
-  - اندپوینت سلامت `/health` عمومی و بدون نیاز به کلید است (جهت پایش توسط Docker/Kubernetes/HAProxy).
-  - تمامی مسیرهای عملیاتی تحت `/api/*` حفاظت‌شده هستند و در صورت فقدان یا نامعتبر بودن کلید، خطای `401 Unauthorized` بازمی‌گردانند.
-- **پشتیبانی از چند کلید و چرخش بدون قطعی (Key Rotation):** علاوه بر `API_KEY`، با متغیر `API_KEYS` در فایل `.env` می‌توان چندین کلید معتبر تعریف کرد.
-- **استفاده در Swagger UI:** در صفحه `/docs` دکمه سبز **Authorize** فعال است؛ کافی است کلید را در یکی از بخش‌های APIKeyHeader یا HTTPBearer وارد نمایید.
+- **Timing-Attack Protection:** Keys are compared in constant time using `secrets.compare_digest`.
+- **Public vs. Protected Routes:**
+  - `GET /health` (and OpenAPI docs `/docs`, `/redoc`, `/openapi.json`) are public so container orchestrators and load balancers can run health checks without credentials.
+  - All `/api/*` routes require a valid key and return `401 Unauthorized` (with `WWW-Authenticate: Bearer`) when missing or invalid.
+- **Multi-Client Keys & Zero-Downtime Rotation:** In addition to `API_KEY`, you can configure a comma-separated list of keys via `API_KEYS` in `.env` (and toggle auth with `AUTH_ENABLED=true|false`).
+- **Swagger UI:** Click the **Authorize** button in `/docs` and enter your key under either `APIKeyHeader` or `HTTPBearer`.
 
-### سلامت سرویس
+### System Health
 
-| متد | مسیر | توضیح |
+| Method | Path | Description |
 | --- | --- | --- |
-| `GET` | `/health` | بررسی در دسترس بودن سرویس (بدون نیاز به احراز هویت) |
+| `GET` | `/health` | Check service availability (unauthenticated) |
 
-### دستگاه‌های MikroTik
+### MikroTik Devices
 
-| متد | مسیر | توضیح |
+| Method | Path | Description |
 | --- | --- | --- |
-| `POST` | `/api/mikrotiks` | ثبت دستگاه جدید؛ اتصال ابتدا بررسی می‌شود |
-| `GET` | `/api/mikrotiks` | فهرست دستگاه‌ها |
-| `GET` | `/api/mikrotiks/{id}` | دریافت اطلاعات یک دستگاه |
-| `PUT` | `/api/mikrotiks/{id}` | تغییر تنظیمات دستگاه |
-| `DELETE` | `/api/mikrotiks/{id}` | حذف دستگاه |
-| `GET` | `/api/mikrotiks/{id}/health` | بررسی اتصال و وضعیت User Manager |
-| `POST` | `/api/mikrotiks/{id}/snapshots` | استعلام زنده وضعیت تمام کاربران دستگاه، ثبت snapshotها و بازگرداندن آرایه وضعیت کامل همه کاربران (مشابه `/api/users/{id}/refresh` برای کل روتر) |
-| `GET` | `/api/mikrotiks/{id}/snapshots` | دریافت آخرین وضعیت و snapshotهای کاربران دستگاه (با پشتیبانی از پارامتر `refresh=false/true`) |
+| `POST` | `/api/mikrotiks` | Register a new device (verifies connectivity first) |
+| `GET` | `/api/mikrotiks` | List registered devices |
+| `GET` | `/api/mikrotiks/{id}` | Get device details |
+| `PUT` | `/api/mikrotiks/{id}` | Update device configuration |
+| `DELETE` | `/api/mikrotiks/{id}` | Delete a device configuration |
+| `GET` | `/api/mikrotiks/{id}/health` | Check live RouterOS connectivity and User Manager availability |
+| `POST` | `/api/mikrotiks/{id}/snapshots` | Refresh live status for all users on the device, store snapshots, and return full status list (`list[InternetStatusRead]`) |
+| `GET` | `/api/mikrotiks/{id}/snapshots` | Get latest cached status for all users on the device (supports `refresh=false\|true`) |
 
-### بسته‌های اینترنت
+### Internet Packages
 
-| متد | مسیر | توضیح |
+| Method | Path | Description |
 | --- | --- | --- |
-| `POST` | `/api/packages` | ایجاد یک بسته در کاتالوگ سراسری |
-| `GET` | `/api/packages` | فهرست بسته‌های سراسری |
-| `GET` | `/api/packages/{id}` | دریافت یک بسته |
-| `PUT` | `/api/packages/{id}` | به‌روزرسانی تعریف سراسری بسته |
-| `DELETE` | `/api/packages/{id}` | حذف تعریف بسته از کاتالوگ؛ Profileهای موجود روی دستگاه حذف نمی‌شوند |
+| `POST` | `/api/packages` | Create a package in the global catalog |
+| `GET` | `/api/packages` | List global packages (optional `only_active` filter) |
+| `GET` | `/api/packages/{id}` | Get a package by ID |
+| `PUT` | `/api/packages/{id}` | Update a global package definition |
+| `DELETE` | `/api/packages/{id}` | Delete a package from the catalog (existing router profiles are kept) |
 
-### کاربران
+### Users
 
-| متد | مسیر | توضیح |
+| Method | Path | Description |
 | --- | --- | --- |
-| `POST` | `/api/users` | ایجاد کاربر محلی |
-| `GET` | `/api/users` | فهرست کاربران |
-| `POST` | `/api/users/sync` | همگام‌سازی کاربران محلی با دستگاه MikroTik و به‌روزرسانی نگاشت‌ها |
-| `GET` | `/api/users/{id}` | دریافت اطلاعات کاربر |
-| `PUT` | `/api/users/{id}` | به‌روزرسانی کاربر |
-| `DELETE` | `/api/users/{id}` | حذف کاربر و در صورت نیاز حذف از دستگاه‌ها |
-| `PUT` | `/api/users/{id}/password` | تغییر گذرواژهٔ محلی و دستگاه‌های نگاشت‌شده |
-| `GET` | `/api/users/{id}/mappings` | مشاهدهٔ نگاشت کاربر به دستگاه‌ها |
-| `GET` | `/api/users/{id}/snapshots` | تاریخچهٔ snapshotهای مصرف کاربر |
-| `GET` | `/api/users/{id}/internet-status` | دریافت وضعیت مصرف و سهمیه |
-| `POST` | `/api/users/{id}/refresh` | خواندن زندهٔ وضعیت از دستگاه و ثبت snapshot |
-| `GET` | `/api/users/{id}/sessions` | فهرست نشست‌ها |
-| `DELETE` | `/api/users/{id}/sessions` | قطع نشست‌های فعال |
-| `POST` | `/api/users/{id}/enable` | فعال‌کردن کاربر روی دستگاه |
-| `POST` | `/api/users/{id}/disable` | غیرفعال‌کردن کاربر و قطع نشست‌ها |
-| `POST` | `/api/users/{id}/reset-usage` | بازنشانی شمارندهٔ مصرف در صورت پشتیبانی دستگاه |
-| `PATCH` | `/api/users/{id}/shared-users` | تعیین تعداد نشست هم‌زمان مجاز |
+| `POST` | `/api/users` | Create a local user |
+| `GET` | `/api/users` | List users (optional `only_active` filter) |
+| `POST` | `/api/users/sync` | Manually sync local users to a MikroTik device and update mappings |
+| `GET` | `/api/users/{id}` | Get user details |
+| `PUT` | `/api/users/{id}` | Update user fields |
+| `DELETE` | `/api/users/{id}` | Delete a user and optionally remove from mapped devices |
+| `PUT` | `/api/users/{id}/password` | Update password locally and propagate to all mapped devices |
+| `GET` | `/api/users/{id}/mappings` | List user-to-device mappings |
+| `GET` | `/api/users/{id}/snapshots` | List historical usage snapshots for a user |
+| `GET` | `/api/users/{id}/internet-status` | Get quota and consumption status (cached or live) |
+| `POST` | `/api/users/{id}/refresh` | Fetch live status from the router, detect conflicts, and store a snapshot |
+| `GET` | `/api/users/{id}/sessions` | List User Manager sessions |
+| `DELETE` | `/api/users/{id}/sessions` | Terminate active sessions |
+| `POST` | `/api/users/{id}/enable` | Enable user on the router |
+| `POST` | `/api/users/{id}/disable` | Disable user on the router and drop active sessions |
+| `POST` | `/api/users/{id}/reset-usage` | Reset usage counters on the router (if supported) |
+| `PATCH` | `/api/users/{id}/shared-users` | Set maximum simultaneous sessions (`shared-users`) |
 
-### شارژ اینترنت
+### Internet Charging
 
-| متد | مسیر | توضیح |
+| Method | Path | Description |
 | --- | --- | --- |
-| `POST` | `/api/internet/charge` | اعمال یک بسته روی کاربر با `request_id` یکتا |
-| `GET` | `/api/internet/charges` | فهرست درخواست‌های شارژ |
-| `GET` | `/api/internet/charges/{request_id}` | دریافت نتیجهٔ یک درخواست |
-| `POST` | `/api/internet/charges/{request_id}/retry` | تلاش مجدد برای درخواست ناموفق |
-| `DELETE` | `/api/internet/charges/{request_id}` | حذف رکورد درخواست شارژ از پایگاه‌داده |
+| `POST` | `/api/internet/charge` | Apply a package to a user with an idempotent `request_id` |
+| `GET` | `/api/internet/charges` | List charge requests |
+| `GET` | `/api/internet/charges/{request_id}` | Get a charge request by `request_id` |
+| `POST` | `/api/internet/charges/{request_id}/retry` | Retry a `pending` or `failed` charge request |
+| `DELETE` | `/api/internet/charges/{request_id}` | Delete a charge record from PostgreSQL (does not alter live RouterOS access) |
 
-### همگام‌سازی و بازیابی (Sync & Reconciliation)
+### Sync & Reconciliation
 
-| متد | مسیر | توضیح |
+| Method | Path | Description |
 | --- | --- | --- |
-| `POST` | `/api/sync/mikrotiks/{id}` | بازیابی و همگام‌سازی کامل کاربران و بسته‌ها با روتر (Reconciliation) |
-| `GET` | `/api/sync/status` | گزارش وضعیت جاب‌های همگام‌سازی (جاری، آخرین اجرا و تاریخچه) |
+| `POST` | `/api/sync/mikrotiks/{id}` | Reconcile database state with a MikroTik device (restore users/packages & fix conflicts) |
+| `GET` | `/api/sync/status` | View active, latest, and recent synchronization jobs |
 
-### لاگ عملیات
+### Operation Logs
 
-| متد | مسیر | توضیح |
+| Method | Path | Description |
 | --- | --- | --- |
-| `GET` | `/api/logs` | دریافت لاگ عملیات و خطاها |
+| `GET` | `/api/logs` | Query operation and error logs |
 
-## راهنمای فیلدهای درخواست API
+## API Request Field Reference
 
-### قرارداد کلی
+### General Conventions
 
-- بدنهٔ درخواست‌های `POST`، `PUT` و `PATCH` باید از نوع JSON باشد و هدر `Content-Type: application/json` داشته باشد.
-- در جدول‌ها، **اجباری** یعنی نبودن فیلد باعث خطای اعتبارسنجی می‌شود؛ **اختیاری** یعنی می‌توان فیلد را ارسال نکرد.
-- در درخواست‌های ویرایش (`PUT` و `PATCH`) حداقل یک فیلد قابل‌ویرایش ارسال کنید؛ ارسال بدنهٔ خالی معتبر نیست.
-- شناسه‌های مسیر مانند `{id}` و پارامترهای query مانند `device_id` باید عدد صحیح باشند، مگر جایی که خلاف آن ذکر شده است.
+- All `POST`, `PUT`, and `PATCH` request bodies must be valid JSON with `Content-Type: application/json`.
+- **Required** fields cause a `422` validation error if omitted; **Optional** fields may be omitted.
+- Update requests (`PUT` / `PATCH`) require at least one editable field; empty bodies are rejected.
+- Path IDs (e.g., `{id}`) and query IDs (e.g., `device_id`) are integers unless noted otherwise.
 
-### ثبت دستگاه — `POST /api/mikrotiks`
+### Register Device — `POST /api/mikrotiks`
 
-| فیلد | نوع | وضعیت | توضیح |
+| Field | Type | Requirement | Description |
 | --- | --- | --- | --- |
-| `name` | رشته | اجباری | نام یکتای دستگاه در سامانه |
-| `host` | رشته | اجباری | IP یا نام میزبان MikroTik |
-| `username` | رشته | اجباری | نام کاربری RouterOS API |
-| `password` | رشته | اجباری | گذرواژهٔ RouterOS API؛ در پاسخ API برگردانده نمی‌شود |
-| `api_port` | عدد | اختیاری | پورت RouterOS API؛ پیش‌فرض `8728` و بین `1` تا `65535` |
-| `use_ssl` | بولی | اختیاری | استفاده از SSL؛ پیش‌فرض `false` |
+| `name` | string | Required | Unique device name |
+| `host` | string | Required | Router IP address or hostname |
+| `username` | string | Required | RouterOS API username |
+| `password` | string | Required | RouterOS API password (never returned in API responses) |
+| `api_port` | integer | Optional | RouterOS API port (`1`–`65535`, default `8728`) |
+| `use_ssl` | boolean | Optional | Enable API-SSL (default `false`) |
 
-نمونه:
+Example:
 
 ```json
 {
@@ -214,29 +222,29 @@ MikroTik منبع حقیقت برای وضعیت زندهٔ کاربر است. �
 }
 ```
 
-برای `PUT /api/mikrotiks/{id}` تمام فیلدهای بالا به‌جز این‌که همگی اختیاری هستند قابل ارسال‌اند؛ همچنین `is_active` از نوع بولی قابل تغییر است.
+`PUT /api/mikrotiks/{id}` accepts the same fields (all optional) plus `is_active` (boolean). If any connection parameter changes, connectivity is re-verified before committing.
 
-### ایجاد بسته — `POST /api/packages`
+### Create Package — `POST /api/packages`
 
-| فیلد | نوع | وضعیت | توضیح |
+| Field | Type | Requirement | Description |
 | --- | --- | --- | --- |
-| `code` | رشته | اجباری | کد تجاری یکتای بسته در کل کاتالوگ |
-| `name` | رشته | اجباری | نام نمایشی بسته |
-| `description` | رشته | اختیاری | توضیح بسته |
-| `data_limit_gb` | عدد مثبت | اختیاری | سقف حجم بسته بر حسب گیگابایت |
-| `validity_days` | عدد صحیح مثبت | اختیاری | مدت اعتبار بسته بر حسب روز |
-| `rate_limit` | رشته | اختیاری | سقف سرعت با قالب `دانلود/آپلود` مانند `10M/2M`؛ به `rate-limit-rx` و `rate-limit-tx` در User Manager تبدیل می‌شود |
-| `shared_users` | عدد صحیح مثبت | اختیاری | سقف نشست هم‌زمان کاربر |
-| `profile_name` | رشته | اختیاری | نام Profile در User Manager؛ پیش‌فرض `pkg_<code>` |
-| `limitation_name` | رشته | اختیاری | نام Limitation؛ در صورت نیاز به‌طور پیش‌فرض `lim_<code>` |
-| `is_active` | بولی | اختیاری | فعال‌بودن بسته؛ پیش‌فرض `true` |
+| `code` | string | Required | Unique business code across the catalog |
+| `name` | string | Required | Display name |
+| `description` | string | Optional | Package description |
+| `data_limit_gb` | float (> 0) | Optional | Traffic quota in GB |
+| `validity_days` | integer (>= 1) | Optional | Validity period in days |
+| `rate_limit` | string | Optional | Speed limit as `download/upload` (e.g., `10M/2M`), mapped to `rate-limit-rx`/`rate-limit-tx` |
+| `shared_users` | integer (>= 1) | Optional | Max simultaneous sessions |
+| `profile_name` | string | Optional | User Manager profile name (default: `pkg_<code>`) |
+| `limitation_name` | string | Optional | User Manager limitation name (default: `lim_<code>` when limits exist) |
+| `is_active` | boolean | Optional | Whether package is selectable for new charges (default `true`) |
 
-نمونه:
+Example:
 
 ```json
 {
   "code": "20GB-30D",
-  "name": "بسته ۲۰ گیگ ۳۰ روزه",
+  "name": "20GB 30-Day Package",
   "data_limit_gb": 20,
   "validity_days": 30,
   "rate_limit": "10M/10M",
@@ -244,47 +252,48 @@ MikroTik منبع حقیقت برای وضعیت زندهٔ کاربر است. �
 }
 ```
 
-در `PUT /api/packages/{id}` فیلدهای `name`، `description`، `data_limit_gb`، `validity_days`، `rate_limit`، `shared_users` و `is_active` اختیاری و قابل تغییرند. تغییرات هنگام استفادهٔ بعدی از بسته در شارژ یا عملیات بازیابی، روی دستگاه هدف اعمال می‌شوند. در `GET /api/packages` فقط `only_active` یک query parameter اختیاری است. حذف Package فقط تعریف آن را از کاتالوگ محلی حذف می‌کند و Profile یا Limitationهای موجود روی دستگاه‌ها را حذف نمی‌کند.
+`PUT /api/packages/{id}` allows updating `name`, `description`, `data_limit_gb`, `validity_days`, `rate_limit`, `shared_users`, and `is_active`. Updated definitions are pushed to target routers on the next charge or sync. Deleting a package removes only its catalog entry and leaves existing profiles on routers untouched.
 
-### ایجاد کاربر — `POST /api/users`
+### Create User — `POST /api/users`
 
-| فیلد | نوع | وضعیت | توضیح |
+| Field | Type | Requirement | Description |
 | --- | --- | --- | --- |
-| `username` | رشته | اجباری | نام کاربری یکتا |
-| `bpms_user_id` | رشته | اختیاری | شناسهٔ کاربر در یک سامانهٔ بیرونی |
-| `full_name` | رشته | اختیاری | نام کامل کاربر |
-| `password` | رشته | اختیاری | گذرواژه‌ای که هنگام ایجاد کاربر روی دستگاه استفاده می‌شود |
-| `is_active` | بولی | اختیاری | فعال‌بودن کاربر در سامانه؛ پیش‌فرض `true` |
+| `username` | string | Required | Unique username (also used on MikroTik) |
+| `bpms_user_id` | string | Optional | Unique user identifier in an external system (e.g., BPMS) |
+| `full_name` | string | Optional | User's full display name |
+| `password` | string | Optional | Password used when provisioning the user on MikroTik |
+| `is_active` | boolean | Optional | Local active flag (default `true`) |
 
-نمونه:
+Example:
 
 ```json
 {
   "username": "ali.ahmadi",
-  "full_name": "علی احمدی",
+  "bpms_user_id": "customer-1042",
+  "full_name": "Ali Ahmadi",
   "password": "user-secret",
   "is_active": true
 }
 ```
 
-در `PUT /api/users/{id}` فقط `bpms_user_id`، `full_name`، `password` و `is_active` قابل تغییر هستند و همه اختیاری‌اند. نام کاربری پس از ایجاد تغییر نمی‌کند.
+`PUT /api/users/{id}` allows updating `bpms_user_id`, `full_name`, `password`, and `is_active` (all optional). `username` is immutable after creation.
 
-### عملیات کاربر و پارامترهای query
+### User Operations & Query Parameters
 
-| مسیر | پارامترهای لازم | پارامترهای اختیاری |
+| Endpoint | Required Query Params | Optional Query Params |
 | --- | --- | --- |
-| `GET /api/users/{id}/snapshots` | — | `device_id` و `limit` با پیش‌فرض `50` (حداکثر `500`) |
-| `GET /api/users/{id}/internet-status` | `device_id` | `refresh` با پیش‌فرض `false` |
+| `GET /api/users/{id}/snapshots` | — | `device_id`, `limit` (default `50`, max `500`) |
+| `GET /api/users/{id}/internet-status` | `device_id` | `refresh` (default `false`) |
 | `POST /api/users/{id}/refresh` | `device_id` | — |
-| `GET /api/users/{id}/sessions` | `device_id` | `active` با پیش‌فرض `false` |
+| `GET /api/users/{id}/sessions` | `device_id` | `active` (default `false`) |
 | `DELETE /api/users/{id}/sessions` | `device_id` | — |
 | `POST /api/users/{id}/enable` | `device_id` | — |
 | `POST /api/users/{id}/disable` | `device_id` | — |
 | `POST /api/users/{id}/reset-usage` | `device_id` | — |
 | `PATCH /api/users/{id}/shared-users` | `device_id` | — |
-| `DELETE /api/users/{id}` | — | `remove_on_devices` با پیش‌فرض `true` |
+| `DELETE /api/users/{id}` | — | `remove_on_devices` (default `true`) |
 
-بدنهٔ تغییر گذرواژه در `PUT /api/users/{id}/password`:
+Password change body (`PUT /api/users/{id}/password`):
 
 ```json
 {
@@ -292,30 +301,32 @@ MikroTik منبع حقیقت برای وضعیت زندهٔ کاربر است. �
 }
 ```
 
-`new_password` اجباری است. بدنهٔ `PATCH /api/users/{id}/shared-users` فقط فیلد اختیاری `shared_users` را دارد؛ اگر مقدار ارسال شود باید عدد صحیح بزرگ‌تر یا مساوی `1` باشد.
+`new_password` is required and is updated on all mapped devices before committing to PostgreSQL. If any router is unreachable, the database is not modified and `502 Bad Gateway` is returned.
 
-### شارژ اینترنت — `POST /api/internet/charge`
+`PATCH /api/users/{id}/shared-users` accepts an optional `shared_users` integer (`>= 1`).
 
-| فیلد | نوع | وضعیت | توضیح |
+### Charge Internet — `POST /api/internet/charge`
+
+| Field | Type | Requirement | Description |
 | --- | --- | --- | --- |
-| `request_id` | رشته | اجباری | شناسهٔ یکتای idempotency با طول ۱ تا ۱۲۰؛ برای هر تراکنش یک مقدار جدید بسازید |
-| `device_id` | عدد | اجباری | شناسهٔ دستگاه مقصد |
-| `user_id` | عدد | یکی از دو فیلد | شناسهٔ داخلی کاربر |
-| `bpms_user_id` | رشته | یکی از دو فیلد | شناسهٔ کاربر در سامانهٔ بیرونی |
-| `package_id` | عدد | یکی از دو فیلد | شناسهٔ داخلی بسته |
-| `package_code` | رشته | یکی از دو فیلد | کد تجاری یک بسته در کاتالوگ سراسری |
-| `transaction_id` | رشته | اختیاری | شناسهٔ فاکتور، پرداخت یا تراکنش تجاری؛ در صورت ارسال باید یکتا باشد |
-| `source` | رشته | اختیاری | منبع درخواست: `manual` یا `bpms`؛ پیش‌فرض `manual` |
+| `request_id` | string (1–120) | Required | Unique idempotency key; generate a new value per charge attempt |
+| `device_id` | integer | Required | Target MikroTik device ID |
+| `user_id` | integer | One of pair | Internal user ID |
+| `bpms_user_id` | string | One of pair | External/BPMS user ID |
+| `package_id` | integer | One of pair | Internal package ID |
+| `package_code` | string | One of pair | Global catalog package code |
+| `transaction_id` | string | Optional | External invoice/payment reference (must be unique if provided) |
+| `source` | string | Optional | `manual` or `bpms` (default `manual`) |
 
-قواعد مهم شارژ:
+Charging rules:
 
-1. حداقل یکی از `user_id` یا `bpms_user_id` باید ارسال شود.
-2. حداقل یکی از `package_id` یا `package_code` باید ارسال شود.
-3. بستهٔ انتخاب‌شده از کاتالوگ سراسری باید فعال (`is_active: true`) باشد.
-4. در پیاده‌سازی فعلی، اگر هر دو شناسهٔ داخلی و خارجی یک گروه ارسال شوند، شناسهٔ داخلی (`user_id` یا `package_id`) در اولویت قرار می‌گیرد. برای جلوگیری از ابهام، در هر گروه فقط یکی را ارسال کنید.
-5. `request_id` با `transaction_id` متفاوت است: اولی برای جلوگیری از اعمال دوبارهٔ درخواست است و دومی برای اتصال شارژ به پرداخت یا فاکتور.
+1. Provide at least one of `user_id` or `bpms_user_id`.
+2. Provide at least one of `package_id` or `package_code`.
+3. The selected package must have `is_active: true`.
+4. If both internal and external identifiers are provided in the same pair, the internal ID (`user_id` or `package_id`) takes precedence. To avoid ambiguity, send only one per pair.
+5. `request_id` guarantees idempotency; `transaction_id` links the charge to an invoice or payment record.
 
-نمونه با شناسه‌های داخلی:
+Example using internal IDs:
 
 ```json
 {
@@ -328,32 +339,31 @@ MikroTik منبع حقیقت برای وضعیت زندهٔ کاربر است. �
 }
 ```
 
-نمونه با شناسه‌های تجاری/خارجی:
+Example using external/business IDs:
 
 ```json
 {
   "request_id": "charge-2026-0002",
   "bpms_user_id": "customer-1042",
   "device_id": 1,
-  "package_code": "20GB-30D"
+  "package_code": "20GB-30D",
+  "source": "bpms"
 }
 ```
 
-برای دریافت تاریخچهٔ snapshotها از `GET /api/users/{id}/snapshots` استفاده کنید. پارامترهای `device_id` و `limit` اختیاری هستند؛ پاسخ‌ها به‌ترتیب جدیدترین snapshot برگردانده می‌شوند.
+`GET /api/internet/charges` supports optional query filters: `user_id`, `device_id`, `status` (`pending`, `in_progress`, `success`, `failed`), `limit` (default `100`, max `500`), and `offset`.
 
-در `GET /api/internet/charges`، پارامترهای query `user_id`، `device_id` و `status` اختیاری‌اند. `status` یکی از `pending`، `in_progress`، `success` یا `failed` است. پارامترهای `limit` و `offset` نیز اختیاری‌اند؛ `limit` پیش‌فرض `100` و حداکثر `500` دارد.
+### Manual User Sync — `POST /api/users/sync`
 
-### همگام‌سازی دستی کاربران — `POST /api/users/sync`
+Synchronizes local users to a specific MikroTik router:
 
-این متد برای همگام‌سازی دستی کاربران محلی با یک روتر خاص استفاده می‌شود:
-
-| فیلد | نوع | وضعیت | توضیح |
+| Field | Type | Requirement | Description |
 | --- | --- | --- | --- |
-| `device_id` | عدد | اجباری | شناسهٔ دستگاه MikroTik مقصد |
-| `user_ids` | آرایهٔ عدد | اختیاری | فیلتر شناسه‌های کاربران محلی؛ در صورت عدم ارسال تمام کاربران فعال همگام می‌شوند |
-| `create_missing_on_device` | بولی | اختیاری | در صورت `true` (پیش‌فرض)، کاربرانی که روی دستگاه نباشند در User Manager با گذرواژهٔ خود ساخته می‌شوند |
+| `device_id` | integer | Required | Target MikroTik device ID |
+| `user_ids` | list[int] | Optional | Subset of local user IDs (omitting syncs all active users) |
+| `create_missing_on_device` | boolean | Optional | When `true` (default), creates missing users in User Manager |
 
-نمونه بدنه:
+Example:
 
 ```json
 {
@@ -363,24 +373,26 @@ MikroTik منبع حقیقت برای وضعیت زندهٔ کاربر است. �
 }
 ```
 
-پاسخ شامل تعداد کاربران بررسی‌شده (`processed`)، ساخته‌شده روی روتر (`created_on_device`)، از قبل موجود (`already_present`) و لیست خطاها (`errors`) است.
+The response reports `processed`, `created_on_device`, `already_present`, `failed`, and `errors`.
 
 ---
 
-### موتور همگام‌سازی و بازیابی جامع دستگاه — `POST /api/sync/mikrotiks/{id}`
+### Full Device Reconciliation & Disaster Recovery — `POST /api/sync/mikrotiks/{id}`
 
-یکی از مهم‌ترین ویژگی‌های معماری سامانه، **موتور بازیابی در بحران (Disaster Recovery & Reconciliation)** است. در صورت سوختن روتر، ریست سخت‌افزاری، یا جابه‌جایی روتر به دستگاه جدید، با اجرای یک درخواست به این مسیر، کل اکوسیستم کاربران و بسته‌ها روی دستگاه بازسازی می‌شود:
+Reconciles PostgreSQL state against a MikroTik device. If a router fails, is factory-reset, replaced, or manually modified in Winbox, a single request restores all active users and packages:
 
-1. **بازیابی کاربران (Reconcile Users):** تمام کاربران فعال پایگاه‌داده که دارای شارژ معتبر هستند، در صورت نبود روی دستگاه با گذرواژهٔ اصلی در User Manager ساخته می‌شوند.
-2. **بازیابی بسته‌ها و پروفایل‌ها (Reconcile Packages):** Profile و Limitation متناظر با بستهٔ فعال کاربر مجدداً روی User Manager روتر پیکربندی و به کاربر متصل می‌شود.
-3. **رفع مغایرت‌ها و اصلاح پروفایل دستکاری‌شده (Conflict Resolution):** چنانچه پروفایل کاربری روی روتر به صورت دستی (مثلاً در Winbox) تغییر داده شده و با بستهٔ فعال در پایگاه‌داده مغایرت پیدا کرده باشد، فرآیند Sync آن را تشخیص داده و پروفایل بستهٔ فعال در پایگاه‌داده را مجدداً به کاربر انتساب می‌دهد (`assign_package`) و زمان‌بند انقضا را نوسازی می‌کند تا مغایرت روتر به طور کامل برطرف گردد.
-4. **زمان‌بندی خودکار انقضا:** از آنجا که `user-profile.end-time` در User Manager v7 فقط‌خواندنی است، سامانه یک Scheduler اختصاصی در `/system/scheduler` با نام `um-expire-<username>` می‌سازد تا کاربر دقیقاً در زمان انقضای واقعی غیرفعال شده و نشست‌های او قطع گردد.
-5. **محاسبه و حفظ سابقهٔ مصرف در پایگاه‌داده (`usage_offset_bytes`):** در User Manager با حذف و ساخت دوبارهٔ اکانت، شمارنده‌های نشست در روتر صفر می‌شوند. سامانه برای حفظ پیوستگی گزارش‌ها و داده‌های حسابداری، آخرین مصرف ثبت‌شده در جدول `usage_snapshots` را در فیلد `usage_offset_bytes` نگاشت ذخیره کرده و در محاسبات باقی‌ماندهٔ سهمیه و استعلام وضعیت (`GET /api/users/{id}/internet-status`) اعمال می‌کند
-   > **نکتهٔ فنی و تفکیک لایه‌ها:** این محاسبه در سطح نرم‌افزار و پایگاه‌داده (Accounting & Reporting) انجام می‌شود تا سابقهٔ مصرف در سیستم کسر نشود. روی خود سخت‌افزار روتر، پروفایل بسته با سقف پیش‌فرض اعمال می‌شود و شمارندهٔ فیزیکی روتر از صفر آغاز به کار می‌کند؛ بنابراین انقضای زمانی سرِ موعد (`valid_until` از طریق Scheduler روتر) به‌صورت سخت‌افزاری تضمین شده است، اما قطع ترافیک حجمی روی خود روتر وابسته به سقف کامل پروفایل بسته خواهد بود مگر اینکه پیش از آن به‌صورت دستی یا از طریق سرویس جانبی غیرفعال گردد.
-6. **حفظ کاربران متفرقه روتر (`untracked_on_device`):** اگر کاربرانی به صورت دستی روی روتر وجود داشته باشند که در پایگاه‌داده نباشند، دست‌نخورده باقی می‌مانند و فقط شمارش آن‌ها گزارش می‌شود.
-7. **ثبت وضعیت و Snapshot:** وضعیت مصرف تمام کاربران روی دستگاه استعلام شده و یک رکورد snapshot ثبت می‌شود.
+1. **Reconcile Users:** Active users with a valid, non-expired `success` charge who are missing on the router are recreated in User Manager with their stored credentials.
+2. **Reconcile Packages:** Missing `Profile` and `Limitation` definitions from the global catalog are re-provisioned on the device.
+3. **Conflict Resolution:** If an existing user's profile on the router was manually altered (e.g., via Winbox) and no longer matches their active database package, Sync re-assigns the expected package profile (`assign_package`) and refreshes the expiry schedule.
+4. **Absolute Expiry Scheduling:** Because `user-profile.end-time` in User Manager v7 is read-only, Sync creates a `/system/scheduler` job named `um-expire-<username>` so the account is disabled and its sessions are terminated at the exact `valid_until` timestamp.
+5. **Preserving Historical Usage in Accounting (`usage_offset_bytes`):** Recreating a deleted User Manager account resets its router-side counters to zero. To keep accounting and reporting continuous, the last recorded `consumed_bytes` from `usage_snapshots` is stored in `mapping.usage_offset_bytes` and added when calculating consumption:
+   $$\text{consumed\_bytes} = \text{device\_consumed} + \text{usage\_offset\_bytes}$$
+   $$\text{remaining\_bytes} = \max(\text{limit\_bytes} - \text{consumed\_bytes}, 0)$$
+   > **Technical Note:** This offset is computed at the application/database layer (accounting & reporting). On the router hardware itself, the package profile is applied with its full limit and router counters start from zero. Time expiry (`valid_until`) is enforced on the router via `/system/scheduler`, whereas hardware data-cap cutoff follows the full profile limit unless disabled externally.
+6. **Preserving Router-Only Users (`untracked_on_device`):** Accounts that exist only on MikroTik and are absent from PostgreSQL are left untouched and reported as a count.
+7. **Snapshot Capture:** Updated user states are saved to `mikrotik_user_mappings` and `usage_snapshots`.
 
-نمونه پاسخ:
+Example response:
 
 ```json
 {
@@ -401,63 +413,69 @@ MikroTik منبع حقیقت برای وضعیت زندهٔ کاربر است. �
 }
 ```
 
-وضعیت جاب‌های در حال اجرا و تاریخچهٔ اجراها با `GET /api/sync/status?device_id=1&limit=20` قابل مشاهده است.
+Inspect active and historical sync runs via `GET /api/sync/status?device_id=1&limit=20`.
 
 ---
 
-### سیستم پایش اسنپ‌شات (Usage Snapshots) و کشف مغایرت (Conflict Detection)
+### Usage Snapshots, Conflict Detection & Resolution
 
-#### چرایی استفاده از Snapshot
-استعلام مستقیم از روتر در هر بار درخواست کلاینت یا داشبورد باعث ایجاد ترافیک API مداوم و بالا رفتن مصرف پردازنده (CPU Spike) روی روتر MikroTik می‌شود. سامانه برای حل این مشکل از الگوی **Snapshotting** در جدول `usage_snapshots` استفاده می‌کند:
+#### Why Snapshots?
 
-- **کشینگ هوشمند:** در `GET /api/users/{id}/internet-status` به طور پیش‌فرض (`refresh=false`) آخرین snapshot بازگردانده می‌شود بدون اینکه به روتر درخواستی ارسال شود.
-- **استعلام زنده در صورت نیاز:** با ارسال `refresh=true` در همان مسیر یا فراخوانی `POST /api/users/{id}/refresh`، وضعیت مستقیماً از روتر استعلام، کش به‌روزرسانی و snapshot جدید ثبت می‌شود.
-- **استعلام زنده دسته‌ای و ثبت snapshot:** با `POST /api/mikrotiks/{id}/snapshots` وضعیت تمام کاربران روتر به صورت زنده استعلام، snapshot ثبت و آرایه کامل وضعیت و مصرف همه کاربران (`list[InternetStatusRead]`) بازگردانده می‌شود (همچنین با `GET /api/mikrotiks/{id}/snapshots` آخرین snapshotهای ذخیره‌شده کاربران دستگاه قابل مشاهده است).
-- **تاریخچهٔ زمانی مصرف:** با `GET /api/users/{id}/snapshots?limit=50` تاریخچهٔ خط زمانی مصرف کاربر جهت گزارش‌گیری، رسم نمودار و صورت‌حساب مالی در دسترس است.
+Querying MikroTik directly on every dashboard or client request increases API traffic and router CPU load. The service uses a snapshotting pattern backed by `usage_snapshots`:
 
-#### موتور تشخیص مغایرت (Conflict Detection)
-تشخیص مغایرت به صورت پس‌زمینه‌ای پیوسته یا وب‌هوک بلادرنگ انجام نمی‌شود؛ بلکه **در زمان استعلام زنده وضعیت (`POST /api/users/{id}/refresh` یا `POST /api/mikrotiks/{id}/snapshots`)**، سامانه وضعیت فیزیکی روتر را با وضعیت مورد انتظار در دیتابیس مقایسه می‌کند:
-1. اگر Profile فعال کاربر روی روتر با Profile بستهٔ فعال مطابقت نداشته باشد (مثلاً مدیر شبکه از طریق Winbox دستی پروفایل را تغییر داده باشد).
-2. اگر سقف حجم مجاز (`limit_bytes`) در روتر دستکاری شده باشد.
-3. اگر کاربر در پایگاه‌داده بسته فعال دارد اما در روتر وجود ندارد.
-4. اگر کاربر روی روتر پروفایل دارد اما در پایگاه‌داده بسته‌ای برای او ثبت نشده است.
+- **Cached Reads:** `GET /api/users/{id}/internet-status` defaults to `refresh=false`, returning the latest stored snapshot without contacting the router.
+- **On-Demand Live Refresh:** Passing `refresh=true` or calling `POST /api/users/{id}/refresh` queries MikroTik live, updates the mapping, and stores a new snapshot.
+- **Device-Wide Live Refresh & Cache:** `POST /api/mikrotiks/{id}/snapshots` refreshes every user on the router, stores snapshots, and returns `list[InternetStatusRead]`. `GET /api/mikrotiks/{id}/snapshots` returns cached statuses (or live statuses with `refresh=true`).
+- **Usage Timeline:** `GET /api/users/{id}/snapshots?limit=50` returns chronological usage history for reporting and billing.
 
-در صورت کشف هرگونه عدم تطابق:
-- پرچم `has_conflict = true` تنظیم می‌شود.
-- شرح کامل مغایرت در فیلد `conflict_detail` قرار می‌گیرد.
-- یک لاگ اخطار امنیتی با سطح `WARNING` و `action = "usage.conflict"` ثبت می‌شود.
+#### Conflict Detection
 
-#### رفع مغایرت با استفاده از فرآیند Sync (Conflict Resolution via Sync)
-پس از شناسایی مغایرت در استعلام یا اسنپ‌شات، برای بازگرداندن روتر به وضعیت صحیح و قانونی، نیازی به دستکاری دستی روتر در Winbox نیست. با فراخوانی فرآیند همگام‌سازی (`POST /api/sync/mikrotiks/{id}` یا متد `reconcile_device`):
-1. بستهٔ فعال کاربر در پایگاه‌داده مبنا قرار می‌گیرد.
-2. پروفایل مصوب بسته مجدداً روی روتر به کاربر انتساب داده می‌شود (`assign_package`).
-3. زمان‌بندی انقضا (`um-expire-<username>`) روی روتر بازتنظیم می‌گردد.
-4. با اصلاح تنظیمات در روتر، وضعیت کاربر به `ACTIVE` بازگشته و در استعلام بعدی، پرچم مغایرت صفر می‌شود (`has_conflict = false`).
+Conflict detection does **not** run as a continuous background watcher or real-time webhook; it runs **during live status reads** (`POST /api/users/{id}/refresh`, `GET /api/users/{id}/internet-status?refresh=true`, or `POST /api/mikrotiks/{id}/snapshots`). The router's live state is compared against PostgreSQL expectations:
+
+1. The user's active router profile differs from the expected package profile (e.g., manually edited in Winbox).
+2. The router's `limit_bytes` differs from the expected package quota.
+3. The user has an active package in PostgreSQL but does not exist on the router.
+4. The user has a profile on the router that is not tracked in PostgreSQL.
+
+When a mismatch is detected:
+
+- `has_conflict` is set to `true`.
+- A human-readable explanation is stored in `conflict_detail`.
+- A `WARNING` log entry with `action = "usage.conflict"` is written to `operation_logs`.
+
+#### Resolving Conflicts via Sync
+
+To restore a router back to the state recorded in PostgreSQL without manual Winbox edits, run `POST /api/sync/mikrotiks/{id}`:
+
+1. The user's active charge in PostgreSQL is treated as the expected configuration.
+2. The approved package profile is re-assigned on the router (`assign_package`).
+3. The expiry scheduler (`um-expire-<username>`) is refreshed.
+4. Mapping status returns to `active` and subsequent status refreshes report `has_conflict = false`.
 
 ---
 
-### فیلتر لاگ‌ها — `GET /api/logs`
+### Log Filtering — `GET /api/logs`
 
-تمام پارامترهای query زیر اختیاری هستند:
+All query parameters are optional:
 
-| پارامتر | نوع | مقدار یا محدودیت |
+| Parameter | Type | Allowed Values / Limits |
 | --- | --- | --- |
-| `action` | رشته | مانند `charge.success`، `user.sync`، `usage.conflict` یا `device.create` |
-| `level` | رشته | `info`، `warning` یا `error` |
-| `request_id` | رشته | فیلتر لاگ‌های مربوط به یک درخواست شارژ |
-| `limit` | عدد | پیش‌فرض `100`، حداقل `1` و حداکثر `500` |
-| `offset` | عدد | پیش‌فرض `0` |
+| `action` | string | e.g., `charge.success`, `user.sync`, `usage.conflict`, `device.create` |
+| `level` | string | `info`, `warning`, or `error` |
+| `request_id` | string | Filter logs tied to a specific charge request |
+| `limit` | integer | Default `100`, min `1`, max `500` |
+| `offset` | integer | Default `0` |
 
-## اجرای محلی
+## Running Locally
 
-### پیش‌نیازها
+### Prerequisites
 
-- Python 3.11 یا جدیدتر
+- Python 3.11+
 - PostgreSQL
-- دسترسی API به MikroTik RouterOS v7
-- فعال بودن User Manager روی دستگاه MikroTik
+- Network access to MikroTik RouterOS v7 API (`8728` or `8729` for SSL)
+- User Manager enabled on the MikroTik router
 
-### نصب
+### Installation
 
 ```bash
 python3 -m venv .venv
@@ -466,31 +484,31 @@ pip install -r requirements.txt
 cp .env.example .env
 ```
 
-فایل `.env` را با تنظیمات محیط خود تکمیل کنید (به‌ویژه `DATABASE_URL` و کلید امنیتی `API_KEY`)، سپس برنامه را اجرا کنید:
+Edit `.env` with your environment settings (especially `DATABASE_URL` and `API_KEY`), then start the API:
 
 ```bash
 uvicorn app.main:app --reload
 ```
 
-سرویس به‌طور پیش‌فرض روی آدرس `http://127.0.0.1:8000` اجرا می‌شود.
+By default, the service listens on `http://127.0.0.1:8000`.
 
-> در محیط توسعه، جداول پایگاه‌داده هنگام شروع برنامه با `create_all` ساخته می‌شوند. پیش از استفاده در محیط عملیاتی، باید ابزار migration مانند Alembic اضافه شود.
+> **Note:** During development, database tables are created automatically on startup via `Base.metadata.create_all`. Add a proper migration tool (such as Alembic) before production deployment.
 
-## اجرای Docker
+## Running with Docker
 
-برای اجرای API و PostgreSQL با Docker Compose:
+To start both the API and PostgreSQL with Docker Compose:
 
 ```bash
 docker compose up --build
 ```
 
-در Docker Compose، مقدار `DATABASE_URL` باید برای اتصال از کانتینر API به PostgreSQL از نام میزبان `db` استفاده کند، نه `localhost`.
+In Docker Compose, set `DATABASE_URL` to use the service hostname `db` rather than `localhost`.
 
-## نمونهٔ گردش کار
+## Typical Workflow
 
-1. یک دستگاه MikroTik ثبت کنید.
-2. بسته‌های اینترنتی را یک‌بار در کاتالوگ سراسری تعریف کنید.
-3. کاربر را ایجاد کنید.
-4. با یک `request_id` یکتا، یک بسته از کاتالوگ سراسری را برای کاربر و دستگاه هدف اعمال کنید.
-5. وضعیت مصرف کاربر را از endpoint وضعیت اینترنت مشاهده کنید.
-6. برای بررسی عملیات و خطاها، لاگ‌ها را بخوانید.
+1. Register a MikroTik device via `POST /api/mikrotiks`.
+2. Define internet packages once in the global catalog via `POST /api/packages`.
+3. Create users via `POST /api/users`.
+4. Charge a user with a unique `request_id` via `POST /api/internet/charge`.
+5. Check consumption via `GET /api/users/{id}/internet-status` (or `POST /api/mikrotiks/{id}/snapshots` for all users on a device).
+6. Review operation history and errors via `GET /api/logs`, and run `POST /api/sync/mikrotiks/{id}` whenever reconciliation or recovery is needed.
